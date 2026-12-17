@@ -47,6 +47,8 @@ do_start() {
 
   # Build env vars for the plist
   ENV_ENTRIES="<key>ALGOSTOCK_PORTFOLIO</key><string>$PORTFOLIO</string>"
+  # launchd has a bare PATH, so pin the Python that has the dependencies installed
+  ENV_ENTRIES="$ENV_ENTRIES<key>ALGOSTOCK_PYTHON</key><string>$(command -v python3)</string>"
   if [ -n "$RUN_NAME" ]; then
     ENV_ENTRIES="$ENV_ENTRIES<key>ALGOSTOCK_RUN</key><string>$RUN_NAME</string>"
   fi

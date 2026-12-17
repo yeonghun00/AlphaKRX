@@ -5,7 +5,39 @@ import pandas as pd
 from scipy import stats as scipy_stats
 
 
-def compute_core_stats(results: pd.DataFrame) -> dict:
+def elapsed_years(results):
+    if {"period_start", "period_end"}.issubset(results):
+        start = pd.to_datetime(results.period_start.astype(str), format="%Y%m%d").min()
+        end = pd.to_datetime(results.period_end.astype(str), format="%Y%m%d").max()
+        return max((end - start).days, 1) / 365.2425
+    return max(results["year"].nunique(), 1)
+
+
+def deflated_sharpe(returns, n_trials: int = 1, trial_sharpe_var: float | None = None) -> tuple[float, float]:
+    """Probability that the true per-period Sharpe beats the best of n_trials lucky draws.
+
+    Bailey & López de Prado (2014). Without a measured spread of the trials' Sharpe ratios,
+    their variance is the null sampling variance 1/(T-1). Returns (probability, per-period benchmark).
+    n_trials=1 gives the probabilistic Sharpe ratio against zero.
+    """
+    r = pd.Series(returns, dtype=float).dropna().to_numpy()
+    t = len(r)
+    if t < 3 or r.std(ddof=1) <= 1e-12 * max(abs(r.mean()), 1e-12):
+        return np.nan, np.nan
+    sr = r.mean() / r.std(ddof=1)
+    var = trial_sharpe_var if trial_sharpe_var is not None else 1 / (t - 1)
+    sr0 = 0.0
+    if n_trials > 1:
+        g = np.euler_gamma
+        norm = scipy_stats.norm
+        sr0 = np.sqrt(var) * ((1 - g) * norm.ppf(1 - 1 / n_trials) + g * norm.ppf(1 - 1 / (n_trials * np.e)))
+    spread = 1 - scipy_stats.skew(r) * sr + (scipy_stats.kurtosis(r, fisher=False) - 1) / 4 * sr ** 2
+    if spread <= 0:
+        return np.nan, float(sr0)
+    return float(scipy_stats.norm.cdf((sr - sr0) * np.sqrt(t - 1) / np.sqrt(spread))), float(sr0)
+
+
+def compute_core_stats(results: pd.DataFrame, n_trials: int = 1) -> dict:
     """Compute all backtest statistics from results DataFrame."""
     s = {}
     s["n_rebalances"] = len(results)
@@ -16,7 +48,7 @@ def compute_core_stats(results: pd.DataFrame) -> dict:
     s["alpha"] = s["total_return"] - s["benchmark_return"]
 
     cum = (1.0 + results["portfolio_return"]).cumprod()
-    drawdown = cum / cum.cummax() - 1.0
+    drawdown = cum / cum.cummax().clip(lower=1.0) - 1.0
     s["max_dd"] = float(drawdown.min())
     s["cum_portfolio"] = cum
     s["cum_benchmark"] = (1.0 + results["benchmark_return"]).cumprod()
@@ -29,10 +61,11 @@ def compute_core_stats(results: pd.DataFrame) -> dict:
         max_uw = max(max_uw, uw)
     s["max_underwater"] = max_uw
 
-    rebals_per_year = max(len(results) / s["n_years"], 1)
+    s["elapsed_years"] = elapsed_years(results)
+    rebals_per_year = len(results) / s["elapsed_years"]
     s["ann_vol"] = float(results["portfolio_return"].std() * np.sqrt(rebals_per_year))
-    s["ann_return"] = (1.0 + s["total_return"]) ** (1.0 / s["n_years"]) - 1.0
-    s["sharpe"] = s["ann_return"] / s["ann_vol"] if s["ann_vol"] > 0 else 0.0
+    s["ann_return"] = (1.0 + s["total_return"]) ** (1.0 / s["elapsed_years"]) - 1.0
+    s["sharpe"] = results.portfolio_return.mean() * rebals_per_year / s["ann_vol"] if s["ann_vol"] > 0 else np.nan
     s["calmar"] = s["ann_return"] / abs(s["max_dd"]) if s["max_dd"] < 0 else np.nan
 
     wins = results[results["alpha"] > 0]["alpha"]
@@ -67,7 +100,7 @@ def compute_core_stats(results: pd.DataFrame) -> dict:
     s["rolling_sharpe_12"] = (
         results["portfolio_return"].rolling(12).mean()
         / results["portfolio_return"].rolling(12).std().replace(0, np.nan)
-        * np.sqrt(12)
+        * np.sqrt(rebals_per_year)
     )
 
     cov_window = 12
@@ -86,10 +119,10 @@ def compute_core_stats(results: pd.DataFrame) -> dict:
     annual = results.groupby("year").agg(
         ann_port=("portfolio_return", lambda x: (1 + x).prod() - 1),
         ann_bench=("benchmark_return", lambda x: (1 + x).prod() - 1),
-        ann_vol=("portfolio_return", lambda x: x.std() * np.sqrt(max(len(x), 1))),
+        ann_vol=("portfolio_return", lambda x: x.std() * np.sqrt(rebals_per_year)),
     )
     annual["ann_alpha"] = annual["ann_port"] - annual["ann_bench"]
-    annual["ann_sharpe"] = annual["ann_port"] / annual["ann_vol"].replace(0, np.nan)
+    annual["ann_sharpe"] = results.groupby("year").portfolio_return.mean() * rebals_per_year / annual["ann_vol"].replace(0, np.nan)
     s["annual"] = annual
 
     if {"q1_ret", "q2_ret", "q3_ret", "q4_ret", "q5_ret"}.issubset(results.columns):
@@ -102,57 +135,34 @@ def compute_core_stats(results: pd.DataFrame) -> dict:
         s["q_means"] = None
         s["q_mono"] = False
 
-    s["sig"] = compute_stat_significance(s, results)
+    s["sig"] = compute_stat_significance(s, results, n_trials)
 
     return s
 
 
-def compute_stat_significance(s: dict, results: pd.DataFrame) -> dict:
+def compute_stat_significance(s: dict, results: pd.DataFrame, n_trials: int = 1) -> dict:
     """Compute statistical significance metrics for the backtest."""
     sig: dict = {}
     port_r = results["portfolio_return"].dropna()
-    alpha_r = results["alpha"].dropna() if "alpha" in results.columns else port_r
-    n = len(port_r)
-    rebals_per_year = max(n / max(s["n_years"], 1), 1)
-
-    r_mean = float(port_r.mean())
-    r_std = float(port_r.std(ddof=1))
-    if r_std > 0 and n > 1:
-        ols_tstat = r_mean / (r_std / np.sqrt(n))
-        ols_pval = 2.0 * float(scipy_stats.t.sf(abs(ols_tstat), df=n - 1))
-    else:
-        ols_tstat = np.nan
-        ols_pval = np.nan
-    sig["ols_tstat"] = ols_tstat
-    sig["ols_pval"] = ols_pval
-
-    nw_lags = max(1, int(np.ceil(4.0 * (n / 100.0) ** (2.0 / 9.0))))
-    r_dm = (port_r - r_mean).values
-    nw_var = float(np.mean(r_dm ** 2))
-    for lag in range(1, nw_lags + 1):
-        w = 1.0 - lag / (nw_lags + 1.0)
-        gamma = float(np.mean(r_dm[lag:] * r_dm[:-lag]))
-        nw_var += 2.0 * w * gamma
-    nw_se = np.sqrt(max(nw_var, 0.0) / n)
-    if nw_se > 0:
-        nw_tstat = r_mean / nw_se
-        nw_pval = 2.0 * float(scipy_stats.t.sf(abs(nw_tstat), df=n - 1))
-    else:
-        nw_tstat = np.nan
-        nw_pval = np.nan
-    sig["nw_tstat"] = nw_tstat
-    sig["nw_pval"] = nw_pval
-    sig["nw_lags"] = nw_lags
-
-    sr_period = r_mean / r_std if r_std > 0 else np.nan
-    if pd.notna(sr_period):
-        sharpe_tstat = sr_period * np.sqrt(n)
-        sharpe_pval = 2.0 * float(scipy_stats.t.sf(abs(sharpe_tstat), df=n - 1))
-    else:
-        sharpe_tstat = np.nan
-        sharpe_pval = np.nan
-    sig["sharpe_tstat"] = sharpe_tstat
-    sig["sharpe_pval"] = sharpe_pval
+    sig["n_trials"] = n_trials
+    sig["dsr"], sr0 = deflated_sharpe(port_r, n_trials)
+    sig["dsr_hurdle_sharpe"] = sr0 * np.sqrt(len(port_r) / elapsed_years(results)) if pd.notna(sr0) else np.nan
+    alpha_r = (results.portfolio_return - results.benchmark_return).dropna()
+    n = len(alpha_r)
+    rebals_per_year = len(port_r) / elapsed_years(results)
+    if n > 1:
+        mean = alpha_r.mean()
+        demeaned = (alpha_r - mean).to_numpy()
+        lags = min(n - 1, max(1, int(np.ceil(4 * (n / 100) ** (2 / 9)))))
+        variance = demeaned @ demeaned / n
+        for lag in range(1, lags + 1):
+            variance += 2 * (1 - lag / (lags + 1)) * (demeaned[lag:] @ demeaned[:-lag]) / n
+        for name, se in (("ols", alpha_r.std() / np.sqrt(n)),
+                         ("nw", np.sqrt(max(0, variance) / n))):
+            t = mean / se if se > 0 else np.nan
+            sig[name + "_tstat"] = t
+            sig[name + "_pval"] = 2 * scipy_stats.t.sf(abs(t), df=n-1)
+        sig["nw_lags"] = lags
 
     if "ic_spearman" in results.columns:
         ic_series = results["ic_spearman"].dropna()
@@ -170,46 +180,25 @@ def compute_stat_significance(s: dict, results: pd.DataFrame) -> dict:
         sig["ic_tstat"] = np.nan
         sig["ic_pval"] = np.nan
 
-    np.random.seed(42)
-    n_boot = 2000
-    boot_sharpes = []
-    for _ in range(n_boot):
-        idx = np.random.randint(0, n, size=n)
-        boot_r = port_r.iloc[idx]
-        boot_mean = boot_r.mean()
-        boot_std = boot_r.std(ddof=1)
-        if boot_std > 0:
-            boot_sharpes.append(boot_mean / boot_std * np.sqrt(rebals_per_year))
-    boot_sharpes = np.array(boot_sharpes)
-    sig["sharpe_ci_lower"] = float(np.percentile(boot_sharpes, 2.5))
-    sig["sharpe_ci_upper"] = float(np.percentile(boot_sharpes, 97.5))
-
-    hit_rate = (alpha_r > 0).mean()
-    n_hits = int((alpha_r > 0).sum())
-    if n > 0:
-        binom_result = scipy_stats.binomtest(n_hits, n, 0.5, alternative="greater")
-        binom_pval = float(binom_result.pvalue)
-    else:
-        binom_pval = np.nan
-    sig["binom_pval"] = binom_pval
-
-    n_sig_5pct = sum(
-        1 for p in [ols_pval, nw_pval, sharpe_pval, sig.get("ic_pval", np.nan), binom_pval]
-        if pd.notna(p) and p < 0.05
-    )
-    n_sig_1pct = sum(
-        1 for p in [ols_pval, nw_pval, sharpe_pval, sig.get("ic_pval", np.nan), binom_pval]
-        if pd.notna(p) and p < 0.01
-    )
-    verdict_note = f"{n_sig_5pct}/5 tests pass at 5%; {n_sig_1pct}/5 pass at 1%"
-    sig["verdict_note"] = verdict_note
-    sig["n_sig_5pct"] = n_sig_5pct
-    sig["n_sig_1pct"] = n_sig_1pct
-
+    # Circular moving-block bootstrap preserves local dependence between adjacent periods.
+    rng = np.random.default_rng(42)
+    values = port_r.to_numpy()
+    if len(values) > 1:
+        block = max(1, round(len(values) ** (1/3)))
+        starts = rng.integers(len(values), size=(2000, int(np.ceil(len(values)/block))))
+        indices = (starts[:, :, None] + np.arange(block)) % len(values)
+        draws = values[indices.reshape(len(starts), -1)[:, :len(values)]]
+        std = draws.std(axis=1, ddof=1)
+        valid = std > 0
+        if valid.any():
+            sharpes = draws[valid].mean(axis=1) / std[valid] * np.sqrt(rebals_per_year)
+            sig["sharpe_ci_lower"], sig["sharpe_ci_upper"] = np.percentile(sharpes, [2.5, 97.5])
+    sig["binom_pval"] = scipy_stats.binomtest(int((alpha_r > 0).sum()), n, 0.5,
+                                              alternative="greater").pvalue if n else np.nan
     return sig
 
 
-def compute_performance(returns: pd.Series, years: pd.Series | None = None) -> dict:
+def compute_performance(returns: pd.Series, years: pd.Series | None = None, *, periods_per_year=None) -> dict:
     """Compute annualized return/vol/sharpe for a return series."""
     r = returns.dropna()
     if r.empty:
@@ -220,12 +209,13 @@ def compute_performance(returns: pd.Series, years: pd.Series | None = None) -> d
         n_years = max(int(y.nunique()), 1)
     else:
         n_years = 1
-    rebals_per_year = max(len(r) / n_years, 1)
+    rebals_per_year = periods_per_year or max(len(r) / n_years, 1)
+    n_years = len(r) / rebals_per_year
 
     total_return = float((1.0 + r).prod() - 1.0)
     ann_return = float((1.0 + total_return) ** (1.0 / n_years) - 1.0)
     ann_vol = float(r.std() * np.sqrt(rebals_per_year))
-    sharpe = ann_return / ann_vol if ann_vol > 0 else np.nan
+    sharpe = r.mean() * rebals_per_year / ann_vol if ann_vol > 0 else np.nan
     return {
         "total_return": total_return,
         "ann_return": ann_return,

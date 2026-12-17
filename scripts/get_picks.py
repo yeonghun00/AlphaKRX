@@ -140,13 +140,16 @@ def _print_df_table(
         print(table)
 
 
-def _select_target_col(df: pd.DataFrame, horizon: int) -> str:
+def _select_target_col(df: pd.DataFrame, horizon: int, model_name: str = "lgbm") -> str:
     """Match the backtest's target: residual rank → 5 integer levels (0-4) for LambdaRank."""
     residual_rank_col = f"target_residual_rank_{horizon}d"
     rank_label_col = f"target_rank_label_{horizon}d"
     base_col = residual_rank_col if residual_rank_col in df.columns else f"target_rank_{horizon}d"
+    from ml.models import get_model_class
+    if get_model_class(model_name).BEST_PARAMS.get("objective") not in ("lambdarank", "rank_xendcg"):
+        return base_col
     if base_col in df.columns and rank_label_col not in df.columns:
-        df[rank_label_col] = np.clip((df[base_col] * 5).astype(int), 0, 4)
+        df[rank_label_col] = np.clip(np.floor(df[base_col] * 5), 0, 4)
     return rank_label_col
 
 
@@ -165,14 +168,9 @@ def _retrain_model(
     """Retrain with proper val split + early stopping (matches backtest logic)."""
     from ml.models import get_model_class
 
-    train_years = sorted(df["date"].str[:4].unique())
-    val_year = train_years[-1]
-    sub_train = df[df["date"].str[:4] != val_year].copy()
-    val_df = df[df["date"].str[:4] == val_year].copy()
-    if sub_train.empty:
-        sub_train, val_df = df.copy(), None
-
-    print(f"[Retrain] train years={train_years[:-1]}, val year={val_year}")
+    from ml.backtest.sessions import purged_training, sessions
+    calendar = sessions(df.date.min(), df.date.max())
+    sub_train, val_df = purged_training(df, df.date.max(), calendar, horizon + 1, target_col)
     print(f"[Retrain] train rows={len(sub_train):,}, val rows={len(val_df) if val_df is not None else 0:,}")
 
     ModelClass = get_model_class(model_name)
@@ -188,6 +186,7 @@ def _retrain_model(
     params["n_jobs"] = max(1, (os.cpu_count() or 4) // 2)
 
     model.train(sub_train, val_df, params=params)
+    model.metadata = {"first_signal_date": df.date.max(), "horizon": horizon}
     model.save(model_path)
     print(f"[Retrain] saved model to {model_path}")
     return model
@@ -338,7 +337,7 @@ def main() -> None:
             print("No training data available.")
             return
         feature_cols = [c for c in FeatureEngineer.FEATURE_COLUMNS if c in train_df.columns]
-        target_col = _select_target_col(train_df, args.horizon)
+        target_col = _select_target_col(train_df, args.horizon, args.model)
         print(f"Target: {target_col}")
         model = _retrain_model(
             df=train_df,
@@ -371,6 +370,12 @@ def main() -> None:
         print("No prediction data available.")
         return
 
+    first_signal = model.metadata.get("first_signal_date") or model.metadata.get("backtest_end")
+    if first_signal and pred_df.date.max() < first_signal:
+        raise ValueError(f"Historical prediction precedes model availability on {first_signal}")
+    if args.end and not first_signal and not args.retrain:
+        raise ValueError("Model has no training cutoff for historical prediction; retrain as of the requested date")
+
     # Check feature alignment
     missing_features = [c for c in feature_cols if c not in pred_df.columns]
     if missing_features:
@@ -394,18 +399,9 @@ def main() -> None:
         print(f"[Filter] min_daily_value={_min_dv:,} removed {before - len(pred_df)} stocks")
 
     # ── Scoring ──────────────────────────────────────────────────────────
-    pred_df["score"] = model.predict(pred_df)
-
-    # Sector-neutral score (replicates backtest --sector-neutral-score)
-    _sn = getattr(args, "_sector_neutral_score", True)
-    if _sn and "sector" in pred_df.columns:
-        sec_mean = pred_df.groupby("sector")["score"].transform("mean")
-        sec_std  = pred_df.groupby("sector")["score"].transform("std").replace(0, np.nan)
-        pred_df["score_rank"] = (
-            (pred_df["score"] - sec_mean) / sec_std
-        ).replace([np.inf, -np.inf], np.nan).fillna(0.0)
-    else:
-        pred_df["score_rank"] = pred_df["score"]
+    from ml.models.scoring import portfolio_scores, rank_scores
+    pred_df["score"] = portfolio_scores(model, pred_df)
+    pred_df["score_rank"] = rank_scores(pred_df, "score", getattr(args, "_sector_neutral_score", True))
 
     pred_df["rank"] = pred_df["score_rank"].rank(ascending=False, method="first").astype(int)
 

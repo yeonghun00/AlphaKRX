@@ -31,7 +31,12 @@ class CleanETLPipeline:
     def _get_connection(self) -> sqlite3.Connection:
         """Get or create a database connection (connection pooling)."""
         if self._conn is None:
-            self._conn = sqlite3.connect(self.db_path)
+            self._conn = sqlite3.connect(self.db_path, timeout=300)
+            # Daily inserts land on scattered pages of the (stock_code, date) indexes. WAL plus a
+            # large cache coalesces those writes, which matters on an external HDD.
+            for pragma in ("journal_mode=WAL", "synchronous=NORMAL",
+                           "cache_size=-1048576", "wal_autocheckpoint=50000"):
+                self._conn.execute(f"PRAGMA {pragma}")
         return self._conn
 
     def close(self):
@@ -48,7 +53,7 @@ class CleanETLPipeline:
     
     def _create_normalized_tables(self):
         """Create clean normalized tables only."""
-        with sqlite3.connect(self.db_path) as conn:
+        with sqlite3.connect(self.db_path, timeout=300) as conn:
             cursor = conn.cursor()
             
             # Stocks table (current metadata)
@@ -105,13 +110,16 @@ class CleanETLPipeline:
             
             # Add performance indexes for better query performance
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_daily_prices_date_market ON daily_prices(date, market_type)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_daily_prices_stock_date ON daily_prices(stock_code, date)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_daily_prices_market ON daily_prices(market_type)')
             
             conn.commit()
             self.logger.info("Clean normalized tables created successfully")
     
-    def process_data(self, raw_data: List[Dict]) -> Dict[str, int]:
+    def commit(self):
+        if self._conn:
+            self._conn.commit()
+
+    def process_data(self, raw_data: List[Dict], commit: bool = True) -> Dict[str, int]:
         """
         Process raw API data directly to normalized tables.
 
@@ -140,7 +148,8 @@ class CleanETLPipeline:
         price_records = self._extract_prices(raw_data)
         prices_processed = self._insert_prices(cursor, price_records)
 
-        conn.commit()
+        if commit:
+            conn.commit()
 
         self.logger.info(f"Processed: {stocks_processed} stocks, {prices_processed} prices")
         return {
@@ -170,7 +179,8 @@ class CleanETLPipeline:
                 'name': record.get('ISU_NM'),
                 'market_type': record.get('MKT_NM'),
                 'sector_type': record.get('SECT_TP_NM'),
-                'shares_outstanding': record.get('LIST_SHRS')
+                # stored as INTEGER; comparing the API's text made every stock "changed" daily
+                'shares_outstanding': int(record['LIST_SHRS']) if str(record.get('LIST_SHRS', '')).isdigit() else None
             }
 
             # Only update if metadata has changed
@@ -408,7 +418,7 @@ class CleanETLPipeline:
         Args:
             days_to_keep (int): Number of days to keep data
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with sqlite3.connect(self.db_path, timeout=300) as conn:
             cursor = conn.cursor()
             
             # Delete old price data
@@ -422,85 +432,9 @@ class CleanETLPipeline:
             
             self.logger.info(f"Cleaned up {deleted_count} old price records")
     
-    def save_progress(self, progress_data: Dict):
-        """
-        Save progress to a JSON file for resume capability.
-        
-        Args:
-            progress_data (Dict): Progress information to save
-        """
-        progress_file = f"{self.db_path}.progress.json"
-        try:
-            with open(progress_file, 'w') as f:
-                json.dump(progress_data, f, indent=2)
-            self.logger.info(f"Progress saved to {progress_file}")
-        except Exception as e:
-            self.logger.error(f"Failed to save progress: {e}")
-    
-    def load_progress(self) -> Optional[Dict]:
-        """
-        Load progress from a JSON file for resume capability.
-        
-        Returns:
-            Optional[Dict]: Progress information if exists, None otherwise
-        """
-        progress_file = f"{self.db_path}.progress.json"
-        try:
-            if os.path.exists(progress_file):
-                with open(progress_file, 'r') as f:
-                    progress_data = json.load(f)
-                self.logger.info(f"Progress loaded from {progress_file}")
-                return progress_data
-        except Exception as e:
-            self.logger.error(f"Failed to load progress: {e}")
-        return None
-    
-    def get_backfill_progress(self, start_date: str, end_date: str) -> Dict:
-        """
-        Get detailed backfill progress information.
-        
-        Args:
-            start_date (str): Start date in YYYYMMDD format
-            end_date (str): End date in YYYYMMDD format
-            
-        Returns:
-            Dict: Progress information including processed dates, remaining dates, etc.
-        """
-        from datetime import datetime, timedelta
-        
-        # Calculate all trading dates in range
-        start_dt = datetime.strptime(start_date, '%Y%m%d')
-        end_dt = datetime.strptime(end_date, '%Y%m%d')
-        
-        all_dates = set()
-        current_date = start_dt
-        while current_date <= end_dt:
-            if current_date.weekday() < 5:  # Monday = 0, Sunday = 6
-                all_dates.add(current_date.strftime('%Y%m%d'))
-            current_date += timedelta(days=1)
-        
-        # Get existing dates
-        existing_dates = self.get_existing_dates(start_date, end_date)
-        
-        # Calculate progress
-        processed_dates = existing_dates.intersection(all_dates)
-        remaining_dates = all_dates - existing_dates
-        
-        return {
-            'start_date': start_date,
-            'end_date': end_date,
-            'total_trading_days': len(all_dates),
-            'processed_dates': len(processed_dates),
-            'remaining_dates': len(remaining_dates),
-            'progress_percentage': (len(processed_dates) / len(all_dates)) * 100 if all_dates else 0,
-            'processed_dates_list': sorted(list(processed_dates)),
-            'remaining_dates_list': sorted(list(remaining_dates)),
-            'last_processed_date': max(processed_dates) if processed_dates else None
-        }
-    
     def optimize_database(self):
         """Optimize database performance by rebuilding indexes and vacuuming."""
-        with sqlite3.connect(self.db_path) as conn:
+        with sqlite3.connect(self.db_path, timeout=300) as conn:
             cursor = conn.cursor()
             
             # Rebuild indexes
@@ -515,262 +449,16 @@ class CleanETLPipeline:
     
     def add_performance_indexes(self):
         """Add additional performance indexes for better query performance."""
-        with sqlite3.connect(self.db_path) as conn:
+        with sqlite3.connect(self.db_path, timeout=300) as conn:
             cursor = conn.cursor()
             
             # Add composite index for date-based queries
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_daily_prices_date_market ON daily_prices(date, market_type)')
             
             # Add index for stock-based queries
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_daily_prices_stock_date ON daily_prices(stock_code, date)')
             
             # Add index for market-based queries
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_daily_prices_market ON daily_prices(market_type)')
             
             conn.commit()
             self.logger.info("Performance indexes added")
-
-
-def main():
-    """Main function to handle command-line interface."""
-    import argparse
-    import sys
-    from datetime import datetime, timedelta
-    
-    # Set up logging
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    )
-    
-    parser = argparse.ArgumentParser(description='Clean ETL Pipeline for KRX Stock Data')
-    parser.add_argument('--create-schema', action='store_true', help='Create normalized database schema')
-    parser.add_argument('--backfill', action='store_true', help='Run historical backfill')
-    parser.add_argument('--start-date', type=str, help='Start date for backfill (YYYYMMDD)')
-    parser.add_argument('--end-date', type=str, help='End date for backfill (YYYYMMDD)')
-    parser.add_argument('--force', action='store_true', help='Force processing even if data already exists')
-    parser.add_argument('--daily-update', action='store_true', help='Run daily update')
-    parser.add_argument('--date', type=str, help='Specific date for daily update (YYYYMMDD)')
-    parser.add_argument('--markets', type=str, default='kospi', help='Comma-separated list of markets to fetch (kospi,kosdaq,kodex)')
-    parser.add_argument('--db-path', type=str, default='data/krx_stock_data.db', help='Database path')
-    
-    args = parser.parse_args()
-    
-    # Initialize pipeline
-    pipeline = CleanETLPipeline(args.db_path)
-    
-    if args.create_schema:
-        logger.info("Schema already created during initialization")
-        return
-
-    if args.backfill:
-        if not args.start_date or not args.end_date:
-            logger.error("--start-date and --end-date are required for backfill")
-            sys.exit(1)
-
-        # Parse markets argument
-        markets = [m.strip() for m in args.markets.split(',')]
-        valid_markets = ['kospi', 'kosdaq', 'kodex']
-        markets = [m for m in markets if m in valid_markets]
-
-        if not markets:
-            logger.error("No valid markets specified. Use: kospi,kosdaq,kodex")
-            sys.exit(1)
-
-        logger.info("Starting backfill from %s to %s", args.start_date, args.end_date)
-        logger.info("Fetching data for markets: %s", ', '.join(markets))
-        if args.force:
-            logger.info("Force flag enabled - will process all dates regardless of existing data")
-        
-        # Import KRX API and config
-        from krx_api import KRXAPI
-        from config import load_config
-        
-        config_dict = load_config()
-        api = KRXAPI(config_dict['api']['auth_key'], config_dict.get('api', {}))
-        
-        # Check for resume capability
-        progress_data = pipeline.load_progress()
-        if progress_data and not args.force:
-            logger.info("Found existing progress: %.1f%% complete", progress_data.get('progress_percentage', 0))
-            resume = input("Resume from last processed date? (y/n): ").lower().strip()
-            if resume == 'y':
-                start_date_str = progress_data.get('last_processed_date')
-                if start_date_str:
-                    logger.info("Resuming from %s", start_date_str)
-                    # Adjust start date to continue from next trading day
-                    from datetime import timedelta
-                    resume_date = datetime.strptime(start_date_str, '%Y%m%d') + timedelta(days=1)
-                    args.start_date = resume_date.strftime('%Y%m%d')
-                    logger.info("Adjusted start date to: %s", args.start_date)
-
-        # Generate date range
-        start_date = datetime.strptime(args.start_date, '%Y%m%d')
-        end_date = datetime.strptime(args.end_date, '%Y%m%d')
-
-        # Get progress information
-        progress = pipeline.get_backfill_progress(args.start_date, args.end_date)
-        logger.info("Total trading days to process: %s", progress['total_trading_days'])
-        logger.info("Already processed: %s", progress['processed_dates'])
-        logger.info("Remaining: %s", progress['remaining_dates'])
-        logger.info("Progress: %.1f%%", progress['progress_percentage'])
-
-        # Use parallel processing for better performance
-        logger.info("Using optimized parallel processing...")
-        
-        try:
-            # Determine which dates to process based on force flag
-            if args.force:
-                # When force is used, process all trading dates
-                logger.info("Force flag enabled - will process all dates regardless of existing data")
-                dates_to_process = progress['remaining_dates_list'] + progress['processed_dates_list']
-                dates_to_process.sort()
-            else:
-                # When force is not used, only process dates without existing data
-                dates_to_process = progress['remaining_dates_list']
-                if not dates_to_process:
-                    logger.info("All dates already processed. Use --force to reprocess existing data.")
-                    return
-
-            logger.info("Processing %d dates...", len(dates_to_process))
-            
-            processed_dates = 0
-            total_records = 0
-            
-            # Process dates one by one to respect force flag logic
-            for date_str in dates_to_process:
-                try:
-                    # Fetch data for this specific date only
-                    market_data = api.fetch_data_for_date_parallel(date_str, markets, is_backfill=True)
-                    
-                    if market_data:
-                        # Combine data from all markets for this date
-                        raw_data = []
-                        for market, records in market_data.items():
-                            raw_data.extend(records)
-                        
-                        if raw_data:
-                            # Process and store data (INSERT OR REPLACE will overwrite existing data)
-                            result = pipeline.process_data(raw_data)
-                            total_records += result['prices_processed']
-                            processed_dates += 1
-                            
-                            logger.info("Processed %d records for %s", result['prices_processed'], date_str)
-
-                            # Save progress periodically
-                            if processed_dates % 10 == 0:  # Save every 10 dates
-                                progress_info = {
-                                    'start_date': args.start_date,
-                                    'end_date': args.end_date,
-                                    'last_processed_date': date_str,
-                                    'processed_dates': processed_dates,
-                                    'total_records': total_records,
-                                    'markets': markets
-                                }
-                                pipeline.save_progress(progress_info)
-                    else:
-                        logger.warning("No data available for %s", date_str)
-
-                except Exception as e:
-                    logger.error("Error processing %s: %s", date_str, e)
-                    # Save progress on error for resume capability
-                    error_progress = {
-                        'start_date': args.start_date,
-                        'end_date': args.end_date,
-                        'last_processed_date': date_str,
-                        'processed_dates': processed_dates,
-                        'total_records': total_records,
-                        'markets': markets,
-                        'error': str(e)
-                    }
-                    pipeline.save_progress(error_progress)
-            
-            logger.info("Backfill completed. Processed %d dates with %d total records.", processed_dates, total_records)
-
-            # Final progress update
-            final_progress = pipeline.get_backfill_progress(args.start_date, args.end_date)
-            logger.info("Final progress: %.1f%%", final_progress['progress_percentage'])
-
-            # Clean up progress file if completed
-            if final_progress['remaining_dates'] == 0:
-                progress_file = f"{args.db_path}.progress.json"
-                if os.path.exists(progress_file):
-                    os.remove(progress_file)
-                    logger.info("Backfill completed - progress file cleaned up")
-
-        except Exception as e:
-            logger.error("Error during backfill: %s", e)
-            # Save progress on error for resume capability
-            error_progress = {
-                'start_date': args.start_date,
-                'end_date': args.end_date,
-                'last_processed_date': date_str if 'date_str' in locals() else None,
-                'processed_dates': processed_dates if 'processed_dates' in locals() else 0,
-                'total_records': total_records if 'total_records' in locals() else 0,
-                'markets': markets,
-                'error': str(e)
-            }
-            pipeline.save_progress(error_progress)
-            logger.info("Progress saved - you can resume later")
-    
-    elif args.daily_update:
-        # Parse markets argument
-        markets = [m.strip() for m in args.markets.split(',')]
-        valid_markets = ['kospi', 'kosdaq', 'kodex']
-        markets = [m for m in markets if m in valid_markets]
-        
-        if not markets:
-            logger.error("No valid markets specified. Use: kospi,kosdaq,kodex")
-            sys.exit(1)
-
-        # Import KRX API and config
-        from krx_api import KRXAPI
-        from config import load_config
-
-        config_dict = load_config()
-        api = KRXAPI(config_dict['api']['auth_key'], config_dict.get('api', {}))
-
-        # Calculate yesterday's date
-        if args.date:
-            date_str = args.date
-        else:
-            yesterday = datetime.now() - timedelta(days=1)
-            date_str = yesterday.strftime('%Y%m%d')
-
-        logger.info("Running daily update for %s", date_str)
-        logger.info("Fetching data for markets: %s", ', '.join(markets))
-
-        # Check if data already exists (unless force flag is used)
-        if not args.force and pipeline.check_date_exists(date_str):
-            logger.info("Skipping %s - data already exists", date_str)
-            return
-        
-        try:
-            # Fetch data from API for all specified markets
-            if len(markets) == 1 and markets[0] == 'kospi':
-                # Use original single-market method for backward compatibility
-                raw_data = api.fetch_data_for_date(date_str)
-            else:
-                # Use multi-market method
-                market_data = api.fetch_data_for_date_multi_market(date_str, markets)
-                # Combine data from all markets
-                raw_data = []
-                for market, records in market_data.items():
-                    raw_data.extend(records)
-            
-            if raw_data:
-                # Process and store data
-                result = pipeline.process_data(raw_data)
-                logger.info("Processed %d records for %s", result['prices_processed'], date_str)
-            else:
-                logger.warning("No data available for %s", date_str)
-
-        except Exception as e:
-            logger.error("Error processing %s: %s", date_str, e)
-
-    else:
-        logger.info("Use --help for available options")
-
-
-if __name__ == '__main__':
-    main()

@@ -1,5 +1,7 @@
 # Setup & First Run
 
+> Historical examples and performance claims on this page predate the session-calendar and filing-vintage corrections. For current research assumptions see [backtest evaluation](bias/EVAL.md).
+
 ---
 
 ## Prerequisites
@@ -64,11 +66,16 @@ This is a one-time setup (~45 files). After that, add new quarterly ZIPs as they
 
 ### 1b. Run the ETL pipelines
 
-First-time full backfill (takes hours):
+First-time full build (about 3 hours, limited by the polite 2 requests/s to KRX):
 
 ```bash
-python3 scripts/run_etl.py backfill --start-date 20100101 --end-date 20251231
+scripts/build_db.sh            # 2010-01-01 to yesterday; prices, indices, delistings, DART, adjustment, verify
 ```
+
+It is safe to re-run: only missing days are fetched, raw KRX responses are cached gzip-per-day in
+`raw_krx/` next to the DB (an immutable copy of the source data), and a failed request stops the
+build with exit code 1 instead of passing for a holiday. `scripts/verify_db.py` checks every KRX
+index trading day has prices for both markets.
 
 Daily updates after that:
 

@@ -31,7 +31,7 @@ from typing import List, Set
 # Add project root to Python path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from etl.krx_api import KRXAPI
+from etl.krx_api import KRXAPI, KRXFetchError, fetch_ordered
 from etl.index_etl import IndexETLPipeline
 from config import load_config
 
@@ -68,210 +68,43 @@ def generate_trading_dates(start_date: str, end_date: str) -> List[str]:
     return dates
 
 
-def save_progress(db_path: str, progress_data: dict):
-    """Save progress to JSON file for resume capability."""
-    progress_file = f"{db_path}.index_progress.json"
-    try:
-        with open(progress_file, 'w') as f:
-            json.dump(progress_data, f, indent=2)
-        logger.info(f"Progress saved to {progress_file}")
-    except Exception as e:
-        logger.error(f"Failed to save progress: {e}")
-
-
-def load_progress(db_path: str) -> dict:
-    """Load progress from JSON file."""
-    progress_file = f"{db_path}.index_progress.json"
-    try:
-        if os.path.exists(progress_file):
-            with open(progress_file, 'r') as f:
-                return json.load(f)
-    except Exception as e:
-        logger.error(f"Failed to load progress: {e}")
-    return {}
-
-
-def cleanup_progress(db_path: str):
-    """Remove progress file after successful completion."""
-    progress_file = f"{db_path}.index_progress.json"
-    if os.path.exists(progress_file):
-        os.remove(progress_file)
-        logger.info("Progress file cleaned up")
-
-
-def backfill_index_data(
-    api: KRXAPI,
-    pipeline: IndexETLPipeline,
-    start_date: str,
-    end_date: str,
-    index_types: List[str] = None,
-    force: bool = False,
-    db_path: str = 'data/krx_stock_data.db'
-):
-    """
-    Backfill historical index data.
-
-    Args:
-        api: KRXAPI instance
-        pipeline: IndexETLPipeline instance
-        start_date: Start date in YYYYMMDD format
-        end_date: End date in YYYYMMDD format
-        index_types: List of index types to fetch (None = all)
-        force: Force reprocess existing dates
-        db_path: Database path for progress tracking
-    """
-    # Default to all index types
-    if index_types is None:
-        index_types = ['kospi_index', 'kosdaq_index', 'bond_index', 'govt_bond', 'derivatives']
-
+def backfill_index_data(api: KRXAPI, pipeline: IndexETLPipeline, start_date: str, end_date: str,
+                        index_types: List[str] = None, force: bool = False, workers: int = 4) -> List[str]:
+    """Fetch dates concurrently, write in date order. Returns dates that failed."""
+    index_types = index_types or ['kospi_index', 'kosdaq_index', 'bond_index', 'govt_bond', 'derivatives']
     dates = generate_trading_dates(start_date, end_date)
-    logger.info(f"Backfilling {len(dates)} trading dates from {start_date} to {end_date}")
-    logger.info(f"Index types: {', '.join(index_types)}")
-
-    # Get existing dates if not forcing.
-    # Use a type-specific check so that, e.g., dates with KOSPI data but missing KOSDAQ
-    # or VKOSPI are not silently skipped.
-    _SENTINEL_INDEX = {
-        'kospi_index':   ('market_indices',      'KOSPI_코스피_200'),
-        'kosdaq_index':  ('market_indices',       'KOSDAQ_코스닥'),
-        'bond_index':    ('bond_indices',         None),
-        'govt_bond':     ('government_bonds',     None),
-        'derivatives':   ('derivatives_indices',  'DERIV_옵션지수_코스피_200_변동성지수'),
-    }
-    existing_dates: Set[str] = set()
     if not force:
-        if len(index_types) == 1 and index_types[0] in _SENTINEL_INDEX:
-            check_table, sentinel_code = _SENTINEL_INDEX[index_types[0]]
-        else:
-            check_table, sentinel_code = 'market_indices', None
-        existing_dates = pipeline.get_existing_dates(start_date, end_date, check_table, sentinel_code)
-        dates_to_process = [d for d in dates if d not in existing_dates]
-        logger.info(f"Skipping {len(existing_dates)} dates with existing data (checked {check_table}"
-                    + (f"/{sentinel_code}" if sentinel_code else "") + ")")
-    else:
-        dates_to_process = dates
-        logger.info("Force mode: processing all dates")
+        existing = pipeline.get_existing_dates(start_date, end_date, 'market_indices')
+        dates = [d for d in dates if d not in existing]
+    logger.info(f"Index backfill: {len(dates)} dates, types {', '.join(index_types)}, {workers} concurrent")
 
-    if not dates_to_process:
-        logger.info("No dates to process. Use --force to reprocess existing data.")
-        return
-
-    logger.info(f"Processing {len(dates_to_process)} dates...")
-
-    processed_count = 0
-    total_records = {t: 0 for t in index_types}
-
-    for i, date in enumerate(dates_to_process):
-        try:
-            logger.info(f"[{i+1}/{len(dates_to_process)}] Processing {date}")
-
-            # Fetch all index data for this date
-            index_data = api.fetch_index_data_parallel(date, index_types, is_backfill=True)
-
-            # Process the data
-            results = pipeline.process_all_index_data(index_data)
-
-            # Accumulate counts
-            for idx_type, count in results.items():
-                total_records[idx_type] = total_records.get(idx_type, 0) + count
-
-            record_summary = ', '.join(f"{k}: {v}" for k, v in results.items() if v > 0)
-            logger.info(f"  Processed: {record_summary}")
-
-            processed_count += 1
-
-            # Save progress every 10 dates
-            if processed_count % 10 == 0:
-                progress_data = {
-                    'start_date': start_date,
-                    'end_date': end_date,
-                    'last_processed_date': date,
-                    'processed_count': processed_count,
-                    'total_records': total_records,
-                    'index_types': index_types
-                }
-                save_progress(db_path, progress_data)
-
-        except Exception as e:
-            logger.error(f"Error processing {date}: {e}")
-            # Save progress on error
-            progress_data = {
-                'start_date': start_date,
-                'end_date': end_date,
-                'last_processed_date': date,
-                'processed_count': processed_count,
-                'total_records': total_records,
-                'index_types': index_types,
-                'error': str(e)
-            }
-            save_progress(db_path, progress_data)
+    failed, totals = [], {t: 0 for t in index_types}
+    fetch = lambda day: api.fetch_index_data_parallel(day, index_types)
+    for i, (day, result) in enumerate(fetch_ordered(fetch, dates, workers), 1):
+        if isinstance(result, KRXFetchError):
+            logger.error(f"{day}: {result}")
+            failed.append(day)
             continue
+        if any(result.values()):  # all empty = holiday
+            for t, n in pipeline.process_all_index_data(result, commit=False).items():
+                totals[t] += n
+        if i % 100 == 0:  # batch commit: see run_etl._load_prices
+            pipeline.commit()
+            logger.info(f"  Progress: {i}/{len(dates)} dates (at {day})")
+    pipeline.commit()
+    logger.info(f"Index backfill done: {totals}; failed dates: {failed or 'none'}")
+    return failed
 
-    # Summary
-    logger.info("=" * 60)
-    logger.info(f"Backfill completed. Processed {processed_count} dates.")
-    for idx_type, count in total_records.items():
-        logger.info(f"  {idx_type}: {count:,} records")
 
-    # Clean up progress file if completed successfully
-    if processed_count == len(dates_to_process):
-        cleanup_progress(db_path)
-
-
-def daily_update(
-    api: KRXAPI,
-    pipeline: IndexETLPipeline,
-    date: str = None,
-    index_types: List[str] = None,
-    force: bool = False
-):
-    """
-    Run daily update for index data.
-
-    Args:
-        api: KRXAPI instance
-        pipeline: IndexETLPipeline instance
-        date: Specific date (default: yesterday)
-        index_types: List of index types to fetch (None = all)
-        force: Force reprocess even if data exists
-    """
-    # Default to yesterday
-    if date is None:
-        yesterday = datetime.now() - timedelta(days=1)
-        date = yesterday.strftime('%Y%m%d')
-
-    # Check if weekday
-    dt = datetime.strptime(date, '%Y%m%d')
-    if dt.weekday() >= 5:
-        logger.info(f"{date} is a weekend, skipping")
-        return
-
-    # Default to all index types
-    if index_types is None:
-        index_types = ['kospi_index', 'kosdaq_index', 'bond_index', 'govt_bond', 'derivatives']
-
-    # Check if data already exists
-    if not force and pipeline.check_date_exists(date, 'market_indices'):
-        logger.info(f"Data already exists for {date}. Use --force to reprocess.")
-        return
-
-    logger.info(f"Running daily update for {date}")
-    logger.info(f"Index types: {', '.join(index_types)}")
-
-    try:
-        # Fetch all index data
-        index_data = api.fetch_index_data_parallel(date, index_types, is_backfill=False)
-
-        # Process the data
-        results = pipeline.process_all_index_data(index_data)
-
-        # Summary
-        record_summary = ', '.join(f"{k}: {v}" for k, v in results.items() if v > 0)
-        logger.info(f"Processed: {record_summary}")
-
-    except Exception as e:
-        logger.error(f"Error processing {date}: {e}")
-        raise
+def daily_update(api: KRXAPI, pipeline: IndexETLPipeline, date: str = None,
+                 index_types: List[str] = None, force: bool = False) -> List[str]:
+    """Fill every missing weekday since the last stored date (or just `date` if given)."""
+    if date:
+        return backfill_index_data(api, pipeline, date, date, index_types, force)
+    last = pipeline._get_connection().execute("SELECT MAX(date) FROM index_daily_prices").fetchone()[0]
+    start = (datetime.strptime(last, '%Y%m%d') + timedelta(days=1)) if last else datetime.now() - timedelta(days=7)
+    return backfill_index_data(api, pipeline, start.strftime('%Y%m%d'), datetime.now().strftime('%Y%m%d'),
+                               index_types, force)
 
 
 def show_status(pipeline: IndexETLPipeline):
@@ -407,6 +240,7 @@ Available index types:
                         help='Specific date for daily update (YYYYMMDD)')
     parser.add_argument('--force', action='store_true',
                         help='Force reprocess existing dates')
+    parser.add_argument('--workers', type=int, default=4, help='Concurrent KRX requests')
     parser.add_argument('--index-types', type=str,
                         help='Comma-separated list of index types to fetch')
 
@@ -443,7 +277,8 @@ Available index types:
         if args.backfill or args.daily_update:
             try:
                 config = load_config()
-                api = KRXAPI(config['api']['auth_key'], config.get('api', {}))
+                api = KRXAPI(config['api']['auth_key'], config.get('api', {}),
+                             cache_dir=Path(args.db_path).resolve().parent / 'raw_krx')
             except FileNotFoundError:
                 parser.error("Configuration file not found. Create config.json with API key.")
             except KeyError:
@@ -460,27 +295,18 @@ Available index types:
             except ValueError:
                 parser.error("Invalid date format. Use YYYYMMDD.")
 
-            backfill_index_data(
-                api=api,
-                pipeline=pipeline,
-                start_date=args.start_date,
-                end_date=args.end_date,
-                index_types=index_types,
-                force=args.force,
-                db_path=args.db_path
-            )
+            failed = backfill_index_data(api, pipeline, args.start_date, args.end_date,
+                                         index_types, args.force, args.workers)
 
         elif args.daily_update:
-            daily_update(
-                api=api,
-                pipeline=pipeline,
-                date=args.date,
-                index_types=index_types,
-                force=args.force
-            )
+            failed = daily_update(api, pipeline, args.date, index_types, args.force)
 
         else:
             parser.print_help()
+            return
+
+        if failed:
+            sys.exit(1)
 
 
 if __name__ == '__main__':

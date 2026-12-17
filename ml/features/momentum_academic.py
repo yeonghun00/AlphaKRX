@@ -55,7 +55,7 @@ class AcademicMomentumFeatures(FeatureGroup):
         # High momentum + high consistency = less reversal risk.
         # Jegadeesh & Titman observed that "smooth" momentum
         # (steady climbers) outperforms "jumpy" momentum.
-        df["_pos_day"] = (g[p].pct_change() > 0).astype(float)
+        df["_pos_day"] = (g[p].pct_change(fill_method=None) > 0).astype(float)
         df["momentum_quality"] = (
             df.groupby("stock_code")["_pos_day"]
             .rolling(126, min_periods=40)

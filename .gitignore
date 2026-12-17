@@ -65,3 +65,10 @@ picks_*.csv
 live/orders/
 alphakrx.egg-info/
 *.egg-info/
+
+# Raw API response caches (immutable source copies; can be hundreds of MB)
+data/raw_krx/
+data/raw_dart/
+venv-*/
+.venv-*/
+data/raw_krx_portal/

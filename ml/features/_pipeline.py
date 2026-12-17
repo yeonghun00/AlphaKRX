@@ -12,12 +12,27 @@ import os
 import sqlite3
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import List, Optional
 
 import numpy as np
 import pandas as pd
 
+from ml.backtest.settlements import cash_settlements
+from ml.backtest.sessions import session_offset, sessions
+
+from .filings import filing_events
+from .events import event_flags
 from .registry import get_all_feature_columns, get_all_groups, resolve_order
+
+
+def _code_fingerprint() -> str:
+    """Hash of the code that shapes cached features, so editing it invalidates the cache."""
+    here = Path(__file__).resolve().parent
+    files = sorted(here.glob("*.py")) + [here.parent / "backtest" / "settlements.py",
+                                         here.parent / "backtest" / "sessions.py",
+                                         here.parents[1] / "etl" / "financial_etl.py"]
+    return hashlib.md5(b"".join(f.read_bytes() for f in files)).hexdigest()[:10]
 
 
 class _FeatureColumnsDescriptor:
@@ -34,27 +49,12 @@ class FeatureEngineer:
     to registered FeatureGroup classes.
     """
 
-    CACHE_VERSION = "unified_v62_no_ic_pipeline_20260407"
-    BS_ITEM_CODES = {
-        "equity": "ifrs-full_Equity",
-        "assets": "ifrs-full_Assets",
-        "operating_cf": "ifrs-full_CashFlowsFromUsedInOperatingActivities",
-    }
-    PL_ITEM_CODES = {
-        "net_income": "ifrs-full_ProfitLoss",
-        "gross_profit": "ifrs-full_GrossProfit",
-    }
-    BROAD_INDEX_CODES = [
-        "KOSPI_코스피",
-        "KOSPI_코스피_(외국주포함)",
-        "KOSDAQ_코스닥",
-        "KOSDAQ_코스닥_(외국주포함)",
-    ]
-
+    CACHE_VERSION = "session_labels_snapshot_fundamentals_v1"
     FEATURE_COLUMNS = _FeatureColumnsDescriptor()
 
-    def __init__(self, db_path: str = "data/krx_stock_data.db"):
-        self.db_path = db_path
+    def __init__(self, db_path: str = "data/krx_stock_data.db", filing_availability: str = "strict"):
+        self.db_path = os.fspath(db_path)
+        self.filing_availability = filing_availability
         self.logger = logging.getLogger(__name__)
         self._conn: Optional[sqlite3.Connection] = None
 
@@ -95,9 +95,6 @@ class FeatureEngineer:
         with self._connect() as conn:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_dp_stock_date ON daily_prices(stock_code, date)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_dp_date_mcap ON daily_prices(date, market_cap)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_fp_stock_avail_consol ON financial_periods(stock_code, available_date, consolidation_type)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_bs_item_period ON financial_items_bs_cf(item_code_normalized, period_id)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_pl_item_period ON financial_items_pl(item_code_normalized, period_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_ds_code_date ON delisted_stocks(stock_code, delisting_date)")
             conn.commit()
 
@@ -119,55 +116,36 @@ class FeatureEngineer:
         self,
         start_date: str,
         end_date: str,
-        min_market_cap: int,
         markets: List[str],
-        universe_end_date: Optional[str] = None,
-        max_market_cap: Optional[int] = None,
     ) -> pd.DataFrame:
-        _ = universe_end_date or end_date
+        """Load the full tape. Signal-date eligibility is applied after label construction."""
         placeholders = ",".join(["?" for _ in markets])
-        max_cap_clause = "AND dp.market_cap <= ?" if max_market_cap else ""
         with self._connect() as conn:
-            # LEFT JOIN adj_daily_prices to get split-adjusted prices.
-            # COALESCE fallback: stocks not yet in adj_daily_prices use raw price.
-            # Raw closing_price is kept for level-based filters (min_price, low_price_trap).
-            price_q = f"""
-            SELECT dp.stock_code, dp.date, dp.market_type,
-                   dp.closing_price, dp.opening_price,
-                   dp.high_price, dp.low_price, dp.volume, dp.value, dp.market_cap,
-                   COALESCE(adj.adj_closing_price, dp.closing_price) AS adj_closing_price,
-                   COALESCE(adj.adj_opening_price, dp.opening_price) AS adj_opening_price,
-                   CASE WHEN adj.adj_closing_price IS NULL THEN 1 ELSE 0 END AS _adj_missing
-            FROM daily_prices dp
-            LEFT JOIN adj_daily_prices adj
-                   ON adj.stock_code = dp.stock_code AND adj.date = dp.date
-            WHERE dp.date >= ? AND dp.date <= ?
-              AND dp.market_type IN ({placeholders})
-              AND dp.closing_price > 0
-              AND dp.volume > 0
-              AND dp.market_cap >= ?
-              {max_cap_clause}
-            ORDER BY dp.stock_code, dp.date
-            """
-            params = [start_date, end_date] + markets + [min_market_cap]
-            if max_market_cap:
-                params.append(max_market_cap)
-            prices = pd.read_sql_query(price_q, conn, params=params)
-            adj_missing = prices["_adj_missing"].sum()
-            if adj_missing > 0:
-                pct = adj_missing / len(prices)
-                missing_stocks = prices.loc[prices["_adj_missing"] == 1, "stock_code"].nunique()
-                print(
-                    f"[Pipeline] WARNING: {adj_missing:,} rows ({pct:.1%}) across {missing_stocks} stocks "
-                    f"have no adj price — falling back to raw price. Run adj_price ETL to fix.",
-                    flush=True,
-                )
-            prices = prices.drop(columns=["_adj_missing"])
+            prices = pd.read_sql_query(
+                f"""SELECT p.stock_code, p.date, p.market_type, p.closing_price,
+                           p.opening_price, p.high_price, p.low_price, p.volume,
+                           p.value, p.market_cap, p.change_rate, a.adj_closing_price, a.adj_opening_price
+                    FROM daily_prices p LEFT JOIN adj_daily_prices a USING (stock_code, date)
+                    WHERE p.date BETWEEN ? AND ? AND p.market_type IN ({placeholders})
+                    ORDER BY p.stock_code, p.date""",
+                conn, params=[start_date, end_date, *markets],
+            )
+            # Individual investors' daily trading, published after the close (KRX portal).
+            flows = pd.read_sql_query(
+                """SELECT stock_code, date, SUM(buy_value - sell_value) AS ind_net,
+                          SUM(buy_value + sell_value) AS ind_gross
+                   FROM investor_flows WHERE key LIKE '%individual' AND date BETWEEN ? AND ?
+                   GROUP BY stock_code, date""",
+                conn, params=[start_date, end_date],
+            ) if conn.execute("SELECT 1 FROM sqlite_master WHERE name='investor_flows'").fetchone() else None
+            if flows is not None:
+                prices = prices.merge(flows, on=["stock_code", "date"], how="left")
+            else:
+                prices["ind_net"] = prices["ind_gross"] = np.nan
             stocks = pd.read_sql_query(
                 """
                 SELECT stock_code,
-                       current_name AS name,
-                       current_market_type AS current_market_type
+                       current_name AS name
                 FROM stocks
                 """,
                 conn,
@@ -180,10 +158,22 @@ class FeatureEngineer:
                 "SELECT stock_code, delisting_date FROM delisted_stocks WHERE delisting_date IS NOT NULL",
                 conn,
             )
+            resumed = pd.read_sql_query(
+                """SELECT d.stock_code, MIN(p.date) AS resumed FROM delisted_stocks d
+                   JOIN daily_prices p ON p.stock_code = d.stock_code
+                    AND p.date >= REPLACE(d.delisting_date, '-', '') AND p.value > 0
+                   GROUP BY d.stock_code""",
+                conn,
+            )
         if delisted.empty:
             return df
         delisted["delisting_date"] = self._normalize_delist_date(delisted["delisting_date"])
         delisted = delisted.dropna(subset=["delisting_date"]).drop_duplicates("stock_code", keep="last")
+        # Trading that continues within a week of the delisting date is a market transfer
+        # (KOSDAQ -> KOSPI under the same code), not an exit. Checked on the full tape, not the chunk.
+        gap = (pd.to_datetime(resumed.set_index("stock_code").resumed, format="%Y%m%d")
+               - pd.to_datetime(delisted.set_index("stock_code").delisting_date, format="%Y%m%d")).dt.days
+        delisted = delisted[~delisted.stock_code.isin(gap[gap <= 7].index)]
         merged = df.merge(delisted, on="stock_code", how="left")
         keep = merged["delisting_date"].isna() | (merged["date"] < merged["delisting_date"])
         return merged.loc[keep].drop(columns=["delisting_date"])
@@ -195,36 +185,6 @@ class FeatureEngineer:
     # sector_constituent_share) removed from FEATURE_COLUMNS.
     # To restore: rebuild ETL with real historical rebalancing events (Bloomberg /
     # Refinitiv / KRX corporate-action history), not a KRX OTP scrape snapshot.
-
-    def _load_sector_membership(self, start_date: str, end_date: str) -> pd.DataFrame:
-        """Load sector labels from financial_periods.industry_name (point-in-time).
-
-        Returns one row per (stock_code, available_date) with the sector label.
-        The caller should use _merge_sector_pit() to join this onto the price data.
-        start_date/end_date are unused but kept for API compatibility.
-        """
-        del start_date, end_date  # PIT join uses the full history up to end_date at merge time
-        conn = self._connect()
-        df = pd.read_sql_query(
-            """
-            SELECT DISTINCT
-                stock_code,
-                REPLACE(available_date, '-', '') AS available_date,
-                industry_name AS sector
-            FROM financial_periods
-            WHERE industry_name IS NOT NULL
-              AND TRIM(industry_name) != ''
-            ORDER BY stock_code, available_date
-            """,
-            conn,
-        )
-        if df.empty:
-            return pd.DataFrame(columns=["stock_code", "available_date", "sector"])
-        # Normalize sector names: remove all whitespace to merge duplicates caused by
-        # inconsistent spacing in KSIC labels (e.g. "전자부품 제조업" vs "전자 부품 제조업")
-        df["sector"] = df["sector"].str.replace(r"\s+", "", regex=True)
-        df = df.drop_duplicates(["stock_code", "available_date"], keep="last")
-        return df
 
     def _merge_sector_pit(self, data: pd.DataFrame, sector_pit: pd.DataFrame) -> pd.DataFrame:
         """PIT-join industry_name from financial_periods onto the price data.
@@ -285,9 +245,10 @@ class FeatureEngineer:
                 "Run: algostock index backfill -s <start> -e <end> -t kospi_index --force",
                 flush=True,
             )
+        idx = idx.set_index("date").reindex(sessions(start_date, end_date)).rename_axis("date").reset_index()
         idx["market_regime_120d"] = idx["closing_index"] / idx["closing_index"].rolling(120, min_periods=60).mean() - 1
         idx["market_regime_20d"] = idx["closing_index"] / idx["closing_index"].rolling(20, min_periods=10).mean() - 1
-        idx["market_ret_1d"] = idx["closing_index"].pct_change()
+        idx["market_ret_1d"] = idx["closing_index"].pct_change(fill_method=None)
         all_horizons = sorted({21, 42, 63, target_horizon})
         for h in all_horizons:
             idx[f"market_forward_return_{h}d"] = idx["closing_index"].shift(-h) / idx["closing_index"] - 1
@@ -447,107 +408,13 @@ class FeatureEngineer:
         macro = macro.reset_index()  # 'date' becomes a column
         return macro
 
-    def _load_financial_ratios_pit(self, stock_codes: List[str], end_date: str) -> pd.DataFrame:
-        if not stock_codes:
-            return pd.DataFrame(columns=["stock_code", "available_date", "roe", "gpa", "net_income", "operating_cf"])
-
-        with self._connect() as conn:
-            conn.execute("DROP TABLE IF EXISTS _elig_fin")
-            conn.execute("CREATE TEMP TABLE _elig_fin (stock_code TEXT PRIMARY KEY)")
-            conn.executemany("INSERT INTO _elig_fin(stock_code) VALUES (?)", [(c,) for c in stock_codes])
-
-            params_common = [
-                self.BS_ITEM_CODES["equity"], self.BS_ITEM_CODES["assets"],
-                self.BS_ITEM_CODES["operating_cf"], "연결", end_date,
-            ]
-            bs_df = pd.read_sql_query(
-                """
-                SELECT
-                    fp.id AS period_id, fp.stock_code,
-                    REPLACE(fp.available_date, '-', '') AS available_date,
-                    fp.fiscal_date, fp.fiscal_month,
-                    MAX(CASE WHEN bs.item_code_normalized = ? THEN bs.amount_current END) AS equity,
-                    MAX(CASE WHEN bs.item_code_normalized = ? THEN bs.amount_current END) AS assets,
-                    MAX(CASE WHEN bs.item_code_normalized = ? THEN bs.amount_current END) AS operating_cf
-                FROM financial_periods fp
-                JOIN financial_items_bs_cf bs ON bs.period_id = fp.id
-                JOIN _elig_fin e ON e.stock_code = fp.stock_code
-                WHERE fp.consolidation_type = ?
-                  AND REPLACE(fp.available_date, '-', '') <= ?
-                  AND bs.item_code_normalized IN (?, ?, ?)
-                GROUP BY fp.id, fp.stock_code, fp.available_date
-                """,
-                conn,
-                params=params_common + [
-                    self.BS_ITEM_CODES["equity"], self.BS_ITEM_CODES["assets"],
-                    self.BS_ITEM_CODES["operating_cf"],
-                ],
-            )
-
-            params_common_pl = [self.PL_ITEM_CODES["net_income"], self.PL_ITEM_CODES["gross_profit"], "연결", end_date]
-            pl_df = pd.read_sql_query(
-                """
-                SELECT
-                    fp.id AS period_id, fp.stock_code,
-                    REPLACE(fp.available_date, '-', '') AS available_date,
-                    fp.fiscal_date, fp.fiscal_month,
-                    MAX(CASE WHEN pl.item_code_normalized = ? THEN pl.amount_current_ytd END) AS net_income,
-                    MAX(CASE WHEN pl.item_code_normalized = ? THEN pl.amount_current_ytd END) AS gross_profit
-                FROM financial_periods fp
-                JOIN financial_items_pl pl ON pl.period_id = fp.id
-                JOIN _elig_fin e ON e.stock_code = fp.stock_code
-                WHERE fp.consolidation_type = ?
-                  AND REPLACE(fp.available_date, '-', '') <= ?
-                  AND pl.item_code_normalized IN (?, ?)
-                GROUP BY fp.id, fp.stock_code, fp.available_date
-                """,
-                conn,
-                params=params_common_pl + [self.PL_ITEM_CODES["net_income"], self.PL_ITEM_CODES["gross_profit"]],
-            )
-
-        if bs_df.empty and pl_df.empty:
-            return pd.DataFrame(columns=["stock_code", "available_date", "roe", "gpa", "net_income", "operating_cf"])
-
-        fin = bs_df.merge(pl_df, on=["period_id", "stock_code", "available_date", "fiscal_date", "fiscal_month"], how="outer")
-        fin["equity"] = pd.to_numeric(fin["equity"], errors="coerce")
-        fin["assets"] = pd.to_numeric(fin["assets"], errors="coerce")
-        fin["operating_cf"] = pd.to_numeric(fin["operating_cf"], errors="coerce")
-        fin["net_income"] = pd.to_numeric(fin["net_income"], errors="coerce")
-        fin["gross_profit"] = pd.to_numeric(fin["gross_profit"], errors="coerce")
-        fin["fiscal_month"] = pd.to_numeric(fin["fiscal_month"], errors="coerce").fillna(12).astype(int)
-
-        # --- Annualize YTD P&L figures ---
-        # amount_current_ytd is cumulative: Q1=3mo, Q2=6mo, Q3=9mo, Annual=12mo.
-        # Without annualization, Q1 ROE looks 4x lower than annual ROE.
-        fiscal_date_month = pd.to_datetime(fin["fiscal_date"], errors="coerce").dt.month
-        months_ytd = ((fiscal_date_month - fin["fiscal_month"]) % 12).replace(0, 12)
-        annualization_factor = 12.0 / months_ytd.clip(lower=3)
-        fin["net_income"] = fin["net_income"] * annualization_factor
-        fin["gross_profit"] = fin["gross_profit"] * annualization_factor
-        # operating_cf is also YTD on BS/CF statements — annualize for consistency
-        fin["operating_cf"] = fin["operating_cf"] * annualization_factor
-
-        # --- Compute ratios from annualized figures ---
-        # Reject negative equity (insolvent companies)
-        valid_equity = fin["equity"].where(fin["equity"] > 0, np.nan)
-        fin["roe"] = fin["net_income"] / valid_equity
-        fin["gpa"] = fin["gross_profit"] / fin["assets"].replace(0, np.nan)
-
-        # --- Dedup: prefer reports with more months (annual > Q3 > Q2 > Q1) ---
-        fin["_months_ytd"] = months_ytd
-        fin = fin.sort_values(["stock_code", "available_date", "_months_ytd"])
-        fin = fin.drop_duplicates(["stock_code", "available_date"], keep="last")
-
-        fin = fin[["stock_code", "available_date", "roe", "gpa", "net_income", "operating_cf"]].copy()
-        fin = fin.sort_values(["stock_code", "available_date"])
-        return fin
-
     def _merge_financial_features(self, df: pd.DataFrame, fin_df: pd.DataFrame) -> pd.DataFrame:
         if fin_df.empty:
             df["roe"] = np.nan
             df["gpa"] = np.nan
             df["net_income"] = np.nan
             df["operating_cf"] = np.nan
+            df["equity"] = np.nan
             return df
 
         df["date_dt"] = pd.to_datetime(df["date"], format="%Y%m%d", errors="coerce")
@@ -571,7 +438,7 @@ class FeatureEngineer:
         #     tighter than 450 but avoids dropping slow-filers mid-year ---
         staleness = (merged["date_dt"] - merged["available_dt"]).dt.days
         is_stale = staleness > 180  # ~6 months
-        for col in ["roe", "gpa", "net_income", "operating_cf"]:
+        for col in ["roe", "gpa", "net_income", "operating_cf", "equity"]:
             if col in merged.columns:
                 merged.loc[is_stale, col] = np.nan
 
@@ -586,117 +453,42 @@ class FeatureEngineer:
             merged[col] = merged[col].clip(-5.0, 5.0)
         merged["net_income"] = pd.to_numeric(merged["net_income"], errors="coerce")
         merged["operating_cf"] = pd.to_numeric(merged["operating_cf"], errors="coerce")
+        merged["equity"] = pd.to_numeric(merged.get("equity"), errors="coerce")
         return merged
+
+    def _merge_dividends(self, df: pd.DataFrame, end_date: str) -> pd.DataFrame:
+        """Trailing 12-month cash DPS per common share, known from each DART decision's filing date.
+
+        A decision counts for 365 days from its filing date, so a year-end dividend stays in until
+        next year's is announced (a record-date window would empty it every January). A correction
+        replaces the original and counts from its own filing date.
+        ponytail: a few days of double count or gap when next year's decision is filed earlier or
+        later than last year's."""
+        conn = self._connect()
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='dart_dividends'").fetchone():
+            df["dps_ttm"] = np.nan
+            return df
+        div = pd.read_sql_query(
+            """SELECT stock_code, rcept_dt, record_date, dps_common FROM dart_dividends
+               WHERE dps_common > 0 AND record_date IS NOT NULL AND rcept_dt <= ?""", conn, params=[end_date])
+        div = div.sort_values("rcept_dt").groupby(["stock_code", "record_date"]).last().reset_index()
+        expiry = (pd.to_datetime(div.rcept_dt, format="%Y%m%d", errors="coerce")
+                  + pd.Timedelta(days=365)).dt.strftime("%Y%m%d")
+        events = pd.concat([
+            pd.DataFrame({"stock_code": div.stock_code, "date": div.rcept_dt, "dps": div.dps_common}),
+            pd.DataFrame({"stock_code": div.stock_code, "date": expiry, "dps": -div.dps_common}),
+        ]).dropna().groupby(["stock_code", "date"]).dps.sum().groupby(level=0).cumsum().rename("dps_ttm")
+        events = events.reset_index()
+        events["t"] = pd.to_datetime(events.date, format="%Y%m%d")
+        df["t"] = pd.to_datetime(df.date, format="%Y%m%d")
+        merged = pd.merge_asof(df.sort_values("t"), events.drop(columns="date").sort_values("t"),
+                               on="t", by="stock_code", direction="backward")
+        merged["dps_ttm"] = merged.dps_ttm.fillna(0.0).clip(lower=0.0)
+        return merged.drop(columns="t").sort_values(["stock_code", "date"])
 
     # ------------------------------------------------------------------
     # Quarterly earnings momentum (YoY growth)
     # ------------------------------------------------------------------
-
-    def _load_quarterly_earnings(self, end_date: str) -> pd.DataFrame:
-        """Load quarterly DART filings and compute YoY net income growth per period.
-
-        Strategy:
-        - Korean filings are YTD (cumulative within fiscal year).
-        - Standalone Q NI is derived by subtracting prior quarter's YTD.
-        - YoY growth = (standalone_Q_this_year - standalone_Q_last_year) / |prior|
-        - PIT-safe: uses available_date for merge_asof, not fiscal_date.
-
-        Returns DataFrame: stock_code, available_date, earnings_growth_yoy
-        """
-        REPORT_TO_QUARTER = {
-            "1분기보고서": 1,
-            "반기보고서": 2,
-            "3분기보고서": 3,
-            "사업보고서": 4,
-        }
-        try:
-            conn = self._connect()
-            query = """
-                SELECT fp.stock_code,
-                       fp.fiscal_date,
-                       fp.available_date,
-                       fp.report_type,
-                       CAST(pl.amount_current_ytd AS REAL) AS net_income_ytd
-                FROM financial_periods fp
-                JOIN financial_items_pl pl ON fp.id = pl.period_id
-                WHERE pl.item_code_normalized = ?
-                  AND fp.consolidation_type = '연결'
-                  AND fp.report_type IN ('1분기보고서', '반기보고서', '3분기보고서', '사업보고서')
-                  AND fp.available_date <= ?
-                ORDER BY fp.stock_code, fp.fiscal_date, fp.available_date
-            """
-            raw = pd.read_sql_query(
-                query, conn,
-                params=[self.PL_ITEM_CODES["net_income"], end_date],
-            )
-        except Exception as exc:
-            self.logger.warning("_load_quarterly_earnings failed: %s", exc)
-            return pd.DataFrame(columns=["stock_code", "available_date", "earnings_growth_yoy"])
-
-        if raw.empty:
-            return pd.DataFrame(columns=["stock_code", "available_date", "earnings_growth_yoy"])
-
-        raw["quarter"] = raw["report_type"].map(REPORT_TO_QUARTER)
-        raw["fiscal_year"] = raw["fiscal_date"].str[:4].astype(int)
-        raw["net_income_ytd"] = pd.to_numeric(raw["net_income_ytd"], errors="coerce")
-
-        # Dedup: prefer the latest filing for the same (stock, fiscal_date, report_type)
-        raw = raw.sort_values(["stock_code", "fiscal_date", "report_type", "available_date"])
-        raw = raw.drop_duplicates(["stock_code", "fiscal_date", "report_type"], keep="last")
-
-        # Pivot: rows=(stock_code, fiscal_year), cols=quarter, values=ytd NI
-        pivot = raw.pivot_table(
-            index=["stock_code", "fiscal_year"],
-            columns="quarter",
-            values="net_income_ytd",
-            aggfunc="last",
-        )
-        # Ensure all four quarter columns exist
-        for q in [1, 2, 3, 4]:
-            if q not in pivot.columns:
-                pivot[q] = np.nan
-        pivot = pivot.reset_index()
-
-        # Compute standalone quarterly NI from YTD (subtraction within fiscal year)
-        standalone = pivot[["stock_code", "fiscal_year"]].copy()
-        standalone[1] = pivot[1]                          # Q1 = Q1 YTD
-        standalone[2] = pivot[2] - pivot[1]               # Q2 = H1 YTD - Q1 YTD
-        standalone[3] = pivot[3] - pivot[2]               # Q3 = Q3 YTD - H1 YTD
-        standalone[4] = pivot[4] - pivot[3]               # Q4 = Annual YTD - Q3 YTD
-
-        # Long format: one row per (stock, fiscal_year, quarter)
-        long = standalone.melt(
-            id_vars=["stock_code", "fiscal_year"],
-            value_vars=[1, 2, 3, 4],
-            var_name="quarter",
-            value_name="standalone_ni",
-        )
-
-        # Re-attach available_date from original raw data
-        avail = raw[["stock_code", "fiscal_year", "quarter", "available_date"]].copy()
-        long = long.merge(avail, on=["stock_code", "fiscal_year", "quarter"], how="left")
-
-        # YoY: join standalone NI with the same quarter from the prior fiscal year
-        prior = long[["stock_code", "fiscal_year", "quarter", "standalone_ni"]].copy()
-        prior = prior.rename(columns={"standalone_ni": "prior_ni", "fiscal_year": "_prior_year"})
-        prior["fiscal_year"] = prior["_prior_year"] + 1   # align to the *next* year's record
-        prior = prior.drop(columns=["_prior_year"])
-
-        long = long.merge(prior, on=["stock_code", "fiscal_year", "quarter"], how="left")
-
-        # YoY growth = (current - prior) / |prior|, only when |prior| is large enough
-        abs_prior = long["prior_ni"].abs()
-        valid_denom = abs_prior.where(abs_prior > 1e7, np.nan)  # require ≥10M KRW prior NI
-        long["earnings_growth_yoy"] = (
-            (long["standalone_ni"] - long["prior_ni"]) / valid_denom
-        ).replace([np.inf, -np.inf], np.nan).clip(-3.0, 3.0)
-
-        result = (
-            long[long["available_date"].notna()][["stock_code", "available_date", "earnings_growth_yoy"]]
-            .copy()
-            .sort_values(["stock_code", "available_date"])
-        )
-        return result
 
     def _merge_quarterly_earnings(self, df: pd.DataFrame, qe_df: pd.DataFrame) -> pd.DataFrame:
         """merge_asof quarterly earnings growth into the panel (PIT-safe)."""
@@ -748,7 +540,7 @@ class FeatureEngineer:
             mask &= ~bad_accrual
         # Exclude stocks with extreme ROE (likely negative/micro equity)
         if "roe" in df.columns:
-            mask &= df["roe"].abs() <= 3.0  # |ROE| > 300% = distressed or data issue
+            mask &= df["roe"].isna() | df["roe"].abs().le(3.0)  # |ROE| > 300% = distressed or data issue
         return df.loc[mask]
 
     # ------------------------------------------------------------------
@@ -780,7 +572,6 @@ class FeatureEngineer:
 
     def _add_targets(self, df: pd.DataFrame, target_horizon: int) -> pd.DataFrame:
         out = df.sort_values(["stock_code", "date"])
-        g = out.groupby("stock_code")
         fwd_col = f"forward_return_{target_horizon}d"
         rank_col = f"target_rank_{target_horizon}d"
         risk_adj_col = f"target_riskadj_{target_horizon}d"
@@ -788,48 +579,14 @@ class FeatureEngineer:
         residual_col = f"target_residual_{target_horizon}d"
         residual_rank_col = f"target_residual_rank_{target_horizon}d"
 
-        # Use adj_closing_price so splits within the horizon don't create
-        # fake large returns (e.g. a 50:1 split mid-period looks like −98%).
-        price_col = "adj_closing_price" if "adj_closing_price" in out.columns else "closing_price"
-
-        # fwd_col is pre-computed on the UNFILTERED series in _prepare_range_core
-        # (before _apply_hard_universe_filters) so that row gaps from filters like
-        # bad_accrual do not distort shift(-N).  Only recompute here as a fallback
-        # when called outside of _prepare_range_core (e.g. unit tests).
-        if fwd_col not in out.columns:
-            out[fwd_col] = g[price_col].shift(-target_horizon) / out[price_col] - 1
-
-            # --- Survivorship-bias fix for suspended / delisted stocks ---
-            # last_price: last available adj price for each stock in the dataset.
-            # For delisted stocks this is the final crash/M&A price before delisting.
-            last_price = g[price_col].transform("last")
-
-            # Fix A: NaN forward return → stock was delisted before T+horizon.
-            nan_mask = out[fwd_col].isna() & out[price_col].gt(0)
-            out.loc[nan_mask, fwd_col] = (
-                last_price[nan_mask] / out.loc[nan_mask, price_col] - 1
-            )
-
-            # Fix B: Frozen price at T+horizon → stock was suspended (거래정지, trading halt).
-            if "value" in out.columns:
-                future_value = g["value"].shift(-target_horizon)
-                frozen_mask = (
-                    out[fwd_col].notna()
-                    & out[price_col].gt(0)
-                    & (future_value == 0)
-                )
-                out.loc[frozen_mask, fwd_col] = (
-                    last_price[frozen_mask] / out.loc[frozen_mask, price_col] - 1
-                )
-
-        out[rank_col] = out.groupby("date")[fwd_col].rank(method="average", pct=True).fillna(0.5)
+        out[rank_col] = out.groupby("date")[fwd_col].rank(method="average", pct=True)
         vol = out["volatility_21d"] if "volatility_21d" in out.columns else np.nan
         out[risk_adj_col] = out[fwd_col] / pd.to_numeric(vol, errors="coerce").replace(0, np.nan)
-        out[risk_adj_rank_col] = out.groupby("date")[risk_adj_col].rank(method="average", pct=True).fillna(0.5)
+        out[risk_adj_rank_col] = out.groupby("date")[risk_adj_col].rank(method="average", pct=True)
         market_fwd_col = f"market_forward_return_{target_horizon}d"
         if market_fwd_col in out.columns and "rolling_beta_60d" in out.columns:
             out[residual_col] = out[fwd_col] - (out["rolling_beta_60d"] * out[market_fwd_col])
-            out[residual_rank_col] = out.groupby("date")[residual_col].rank(method="average", pct=True).fillna(0.5)
+            out[residual_rank_col] = out.groupby("date")[residual_col].rank(method="average", pct=True)
         else:
             missing = []
             if market_fwd_col not in out.columns:
@@ -859,7 +616,7 @@ class FeatureEngineer:
                 continue
             _tmp = f"_comp_residual_{h}"
             df[_tmp] = df[fwd_col] - (df["rolling_beta_60d"] * df[market_fwd_col])
-            rank = df.groupby("date")[_tmp].rank(method="average", pct=True).fillna(0.5)
+            rank = df.groupby("date")[_tmp].rank(method="average", pct=True)
             df = df.drop(columns=[_tmp])
             composite += w * rank
         df["target_composite_residual_rank"] = composite
@@ -876,7 +633,7 @@ class FeatureEngineer:
         # Convert trading-day horizon to calendar days with a safety buffer.
         # 42 trading days ≈ 63 calendar days (× 7/5).  Add 15-day buffer for
         # holidays and month-end signals so shift(-N) always has enough lookahead.
-        lookahead_days = max(int(target_horizon * 7 / 5) + 15, 42)
+        lookahead_days = max(2 * max(target_horizon, 63) + 20, 42)
         chunks: List[dict] = []
         for year in range(start_dt.year, end_dt.year + 1):
             trim_start = max(start_dt, datetime(year, 1, 1))
@@ -884,7 +641,7 @@ class FeatureEngineer:
             if trim_start > trim_end:
                 continue
             core_start = trim_start - timedelta(days=warmup_days)
-            core_end = trim_end + timedelta(days=lookahead_days)
+            core_end = min(end_dt, trim_end + timedelta(days=lookahead_days))
             chunks.append({
                 "year": year,
                 "core_start": core_start.strftime("%Y%m%d"),
@@ -905,31 +662,27 @@ class FeatureEngineer:
         target_horizon: int,
         min_market_cap: int,
         markets: List[str],
-        universe_end_date: Optional[str] = None,
         max_market_cap: Optional[int] = None,
     ) -> pd.DataFrame:
-        raw = self._load_prices(
-            start_date, end_date, min_market_cap, markets,
-            universe_end_date=universe_end_date or end_date,
-            max_market_cap=max_market_cap,
-        )
+        raw = self._load_prices(start_date, end_date, markets)
         if raw.empty:
             return raw
 
         data = self._exclude_delisted(raw)
 
         # --- External data merges ---
-        sector_pit = self._load_sector_membership(start_date, end_date)
+        filings = filing_events(self._connect(), end_date, self.filing_availability)
+        sector_pit = filings[["stock_code", "available_date", "sector"]].dropna().copy()
+        sector_pit["sector"] = sector_pit.sector.str.replace(r"\s+", "", regex=True)
         regime = self._load_market_regime(start_date, end_date, target_horizon)
         macro_regime = self._load_macro_indices(start_date, end_date)
 
         data = self._merge_sector_pit(data, sector_pit)
 
-        fin_pit = self._load_financial_ratios_pit(data["stock_code"].unique().tolist(), end_date)
-        data = self._merge_financial_features(data, fin_pit)
-
-        qe_pit = self._load_quarterly_earnings(end_date)
-        data = self._merge_quarterly_earnings(data, qe_pit)
+        data = self._merge_financial_features(data, filings.drop(columns=["sector", "earnings_growth_yoy", "fiscal_date", "assets"]))
+        data = self._merge_dividends(data, end_date)
+        data = event_flags(self._connect(), data)
+        data = self._merge_quarterly_earnings(data, filings[["stock_code", "available_date", "earnings_growth_yoy"]])
 
         # Sort before feature computation
         data = data.sort_values(["stock_code", "date"])
@@ -943,42 +696,27 @@ class FeatureEngineer:
             group = group_cls()
             data = group.compute(data)
 
-        # --- Pre-compute forward return on COMPLETE (unfiltered) per-stock time series ---
-        # MUST run before _apply_hard_universe_filters.  Filters like bad_accrual and
-        # avg_value_20d remove rows from the DataFrame, creating calendar gaps in each
-        # stock's series.  shift(-N) on the gapped series lands at the wrong calendar date
-        # (e.g. shift(-42) from 2020-03-04 jumps to 2020-09-17 instead of 2020-05-07 when
-        # the bad_accrual filter removes all rows between 2020-04-01 and 2020-08-15).
-        _fwd_col = f"forward_return_{target_horizon}d"
-        _pc = "adj_closing_price" if "adj_closing_price" in data.columns else "closing_price"
-        data = data.sort_values(["stock_code", "date"])
-        _g = data.groupby("stock_code")
-        data[_fwd_col] = _g[_pc].shift(-target_horizon) / data[_pc] - 1
-        _last_px = _g[_pc].transform("last")
-        # Fix A: NaN (delisted / data tail before T+horizon)
-        _nm = data[_fwd_col].isna() & data[_pc].gt(0)
-        data.loc[_nm, _fwd_col] = _last_px[_nm] / data.loc[_nm, _pc] - 1
-        # Fix B: frozen price (거래정지, trading halt) at T+horizon
-        if "value" in data.columns:
-            _fv = _g["value"].shift(-target_horizon)
-            _fm = data[_fwd_col].notna() & data[_pc].gt(0) & (_fv == 0)
-            data.loc[_fm, _fwd_col] = _last_px[_fm] / data.loc[_fm, _pc] - 1
-
-        # Pre-compute forward returns for composite target horizons (21d, 63d)
-        for _h in [21, 63]:
-            if _h == target_horizon:
-                continue
-            _col = f"forward_return_{_h}d"
-            data[_col] = _g[_pc].shift(-_h) / data[_pc] - 1
-            _nm2 = data[_col].isna() & data[_pc].gt(0)
-            data.loc[_nm2, _col] = _last_px[_nm2] / data.loc[_nm2, _pc] - 1
-            if "value" in data.columns:
-                _fv2 = _g["value"].shift(-_h)
-                _fm2 = data[_col].notna() & data[_pc].gt(0) & (_fv2 == 0)
-                data.loc[_fm2, _col] = _last_px[_fm2] / data.loc[_fm2, _pc] - 1
-
-        # --- Universe filters (after volume/price features are computed) ---
-        data = self._apply_hard_universe_filters(data, min_price=2000, liquidity_drop_pct=0.20)
+        calendar = sessions(start_date, end_date)
+        data["prior_market_cap"] = data.set_index(["stock_code", "date"]).market_cap.reindex(
+            pd.MultiIndex.from_arrays([data.stock_code, data.date.map(session_offset(calendar, -1))])
+        ).to_numpy()
+        g = data.groupby("stock_code", sort=False)
+        fast = g.value.rolling(20, min_periods=10).mean().droplevel(0)
+        slow = g.value.rolling(252, min_periods=60).mean().droplevel(0)
+        data["liquidity_decay_score"] = (fast / slow.replace(0, np.nan)).clip(0, 5)
+        prices = data.set_index(["stock_code", "date"])["adj_closing_price"]
+        payouts = cash_settlements(self._connect(), start_date, end_date)
+        for h in sorted({21, 42, 63, target_horizon}):
+            end_dates = data["date"].map(session_offset(calendar, h))
+            keys = pd.MultiIndex.from_arrays([data["stock_code"], end_dates])
+            end_price = prices.reindex(keys).where(lambda price: price > 0).to_numpy(copy=True)
+            for payout in payouts.itertuples():
+                paid = (data.stock_code.eq(payout.stock_code) & data.date.le(payout.last_trade_date)
+                        & end_dates.ge(payout.payment_date))
+                end_price[paid.to_numpy()] = payout.adj_cash
+            data[f"forward_return_{h}d"] = end_price / data["adj_closing_price"].where(
+                data["adj_closing_price"].gt(0)
+            ) - 1
 
         # --- Merge market regime ---
         data = data.merge(regime, on="date", how="left")
@@ -987,11 +725,6 @@ class FeatureEngineer:
         # for any date where index data is missing (most years in the current DB).
         data["market_regime_20d"] = data["market_regime_20d"].fillna(0.0)
         data["market_ret_1d"] = data["market_ret_1d"].fillna(0.0)
-        for _h in sorted({21, 42, 63, target_horizon}):
-            _mfr_col = f"market_forward_return_{_h}d"
-            if _mfr_col in data.columns:
-                data[_mfr_col] = data[_mfr_col].fillna(0.0)
-
         # --- Merge macro features (deriv_index_daily) ---
         _macro_cols = [c for c in macro_regime.columns if c != "date"]
         if _macro_cols:
@@ -1002,6 +735,12 @@ class FeatureEngineer:
         # --- Rolling beta (needs market_ret_1d from regime) ---
         data = self._compute_rolling_beta(data)
 
+        data["label_complete_date"] = data.date.map(session_offset(calendar, target_horizon))
+        data["composite_complete_date"] = data.date.map(session_offset(calendar, 63))
+        eligible = data["market_cap"].ge(min_market_cap) & data["value"].gt(0)
+        if max_market_cap is not None:
+            eligible &= data["market_cap"].le(max_market_cap)
+        data = self._apply_hard_universe_filters(data.loc[eligible].copy())
         # --- Phase 2: feature groups needing sector/market data ---
         for group_cls in phase2_groups:
             group = group_cls()
@@ -1039,13 +778,13 @@ class FeatureEngineer:
         feature_columns = self.FEATURE_COLUMNS
         max_cap_key = f"_max{max_market_cap}" if max_market_cap else ""
         cache_key = (
-            f"{self.CACHE_VERSION}_{start_date}_{end_date}_{target_horizon}_{min_market_cap}{max_cap_key}_"
-            f"{'_'.join(sorted(markets))}"
+            f"{os.path.realpath(self.db_path)}_{self.CACHE_VERSION}_{start_date}_{end_date}_{target_horizon}_{min_market_cap}{max_cap_key}_"
+            f"{'_'.join(sorted(markets))}_{self.filing_availability}_{_code_fingerprint()}"
         )
         cache_path = self._cache_path(cache_key)
         if use_cache and os.path.exists(cache_path):
-            db_mtime = os.path.getmtime(self.db_path)
-            if os.path.getmtime(cache_path) > db_mtime:
+            db_mtime = max(os.stat(name).st_mtime_ns for name in (self.db_path, self.db_path + "-wal") if os.path.exists(name))
+            if os.stat(cache_path).st_mtime_ns > db_mtime:
                 cached = pd.read_parquet(cache_path)
                 self.logger.info("Loaded features from cache: %s rows", len(cached))
                 return cached
@@ -1075,7 +814,6 @@ class FeatureEngineer:
                     min_market_cap=min_market_cap,
                     max_market_cap=max_market_cap,
                     markets=markets,
-                    universe_end_date=chunk["trim_end"],
                 )
                 if chunk_df.empty:
                     print(f"[Features] year={chunk['year']} produced 0 rows", flush=True)
@@ -1089,6 +827,7 @@ class FeatureEngineer:
             payloads = [
                 {
                     "db_path": self.db_path,
+                    "filing_availability": self.filing_availability,
                     "core_start": c["core_start"],
                     "core_end": c["core_end"],
                     "trim_start": c["trim_start"],
@@ -1098,7 +837,6 @@ class FeatureEngineer:
                     "max_market_cap": max_market_cap,
                     "markets": markets,
                     "year": c["year"],
-                    "universe_end_date": c["trim_end"],
                 }
                 for c in chunks
             ]
@@ -1136,17 +874,6 @@ class FeatureEngineer:
         data = pd.concat(frames, ignore_index=True)
         data = data.sort_values(["date", "stock_code"]).drop_duplicates(["date", "stock_code"], keep="last")
 
-        fwd_col = f"forward_return_{target_horizon}d"
-
-        # Drop rows where target is NaN — these are unusable for training.
-        # Feature NaN is kept: LightGBM handles NaN natively, and dropping on
-        # feature NaN silently removes distressed/low-coverage stocks (selection bias).
-        n_before = len(data)
-        data = data.dropna(subset=[fwd_col])
-        n_dropped_target = n_before - len(data)
-        if n_dropped_target > 0:
-            print(f"[Features] dropped {n_dropped_target:,} rows with NaN target ({n_dropped_target/n_before:.1%})", flush=True)
-
         # Log feature coverage so sparse features are visible.
         feature_cols = [c for c in feature_columns if c in data.columns]
         nan_rates = {c: data[c].isna().mean() for c in feature_cols if data[c].isna().any()}
@@ -1163,7 +890,15 @@ class FeatureEngineer:
         print(f"[Features] merged rows={len(data):,}", flush=True)
 
         if use_cache:
-            data.to_parquet(cache_path, index=False)
+            import tempfile
+            with tempfile.NamedTemporaryFile(dir=os.path.dirname(cache_path), delete=False) as tmp:
+                tmp_path = tmp.name
+            try:
+                data.to_parquet(tmp_path, index=False)
+                os.replace(tmp_path, cache_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
 
         self.logger.info("Prepared unified ML dataset: %s rows", len(data))
         return data
@@ -1197,24 +932,19 @@ class FeatureEngineer:
         if data.empty:
             return data
 
-        feature_columns = self.FEATURE_COLUMNS
-        feature_required = [c for c in feature_columns if c in data.columns]
-        data = data.dropna(subset=feature_required)
-
-        for col in feature_required:
-            data[col] = data[col].clip(
-                lower=np.nanpercentile(data[col], 1),
-                upper=np.nanpercentile(data[col], 99),
-            )
-
-        latest_date = data["date"].max()
-        pred = data[data["date"] == latest_date].copy()
+        latest_date = self._connect().execute(
+            "SELECT MAX(date) FROM daily_prices WHERE date <= ?", (end_date,)
+        ).fetchone()[0]
+        pred = data.loc[data["date"].eq(latest_date)].copy()
+        for col in self.FEATURE_COLUMNS:
+            if col in pred and not pred.empty:
+                pred[col] = pred[col].clip(pred[col].quantile(0.01), pred[col].quantile(0.99))
         print(f"[Prediction] date={latest_date}, universe={len(pred)}", flush=True)
         return pred
 
 
 def _prepare_year_chunk_worker(payload: dict) -> pd.DataFrame:
-    fe = FeatureEngineer(payload["db_path"])
+    fe = FeatureEngineer(payload["db_path"], payload.get("filing_availability", "strict"))
     chunk_df = fe._prepare_range_core(
         start_date=payload["core_start"],
         end_date=payload["core_end"],
@@ -1222,7 +952,6 @@ def _prepare_year_chunk_worker(payload: dict) -> pd.DataFrame:
         min_market_cap=payload["min_market_cap"],
         max_market_cap=payload.get("max_market_cap"),
         markets=payload["markets"],
-        universe_end_date=payload.get("universe_end_date", payload["core_end"]),
     )
     if chunk_df.empty:
         return chunk_df

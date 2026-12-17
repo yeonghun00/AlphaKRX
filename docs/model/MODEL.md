@@ -1,5 +1,7 @@
 # Model & Backtest
 
+> Historical examples and performance claims on this page predate the session-calendar and filing-vintage corrections. For current research assumptions see [backtest evaluation](../bias/EVAL.md).
+
 ## Architecture
 
 ```

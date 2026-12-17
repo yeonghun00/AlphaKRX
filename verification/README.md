@@ -1,5 +1,7 @@
 # Backtest Verification Tool
 
+> Historical examples and performance claims on this page predate the session-calendar and filing-vintage corrections. For current research assumptions see [backtest evaluation](../docs/bias/EVAL.md).
+
 Independently re-verifies backtest results (`picks.csv`) against **FinanceDataReader (Naver Finance)**.
 
 ---

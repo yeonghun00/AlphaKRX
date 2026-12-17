@@ -1,5 +1,7 @@
 # Sharpe Ratio Improvement TODO
 
+> Historical examples and performance claims on this page predate the session-calendar and filing-vintage corrections. For current research assumptions see [backtest evaluation](../bias/EVAL.md).
+
 **Baseline (2026-04-17):** Sharpe 0.96 | Long-Short Sharpe 0.38 | Quintile NOT monotonic (Q3 > Q4)  
 **Target:** Sharpe ≥ 1.10 | Long-Short Sharpe ≥ 0.60 | Quintile monotonic
 

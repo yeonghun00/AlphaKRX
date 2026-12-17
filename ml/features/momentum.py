@@ -25,9 +25,9 @@ class MomentumFeatures(FeatureGroup):
         # Fallback to raw closing_price if adj table hasn't been built yet.
         p = "adj_closing_price" if "adj_closing_price" in df.columns else "closing_price"
         g = df.groupby("stock_code")
-        df["ret_1d"]   = g[p].pct_change()
-        df["mom_5d"]   = g[p].pct_change(5)
-        df["mom_21d"]  = g[p].pct_change(21)
-        df["mom_63d"]  = g[p].pct_change(63)
-        df["mom_126d"] = g[p].pct_change(126)
+        df["ret_1d"]   = g[p].pct_change(fill_method=None)
+        df["mom_5d"]   = g[p].pct_change(5, fill_method=None)
+        df["mom_21d"]  = g[p].pct_change(21, fill_method=None)
+        df["mom_63d"]  = g[p].pct_change(63, fill_method=None)
+        df["mom_126d"] = g[p].pct_change(126, fill_method=None)
         return df

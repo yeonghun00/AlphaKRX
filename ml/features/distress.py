@@ -16,10 +16,6 @@ class DistressFeatures(FeatureGroup):
 
     def compute(self, df: pd.DataFrame) -> pd.DataFrame:
         out = df.sort_values(["stock_code", "date"])
-        g = out.groupby("stock_code")
-        ma20_value = g["value"].rolling(20, min_periods=10).mean().droplevel(0)
-        ma252_value = g["value"].rolling(252, min_periods=60).mean().droplevel(0)
-        out["liquidity_decay_score"] = (ma20_value / ma252_value.replace(0, np.nan)).clip(0, 5)
         out["is_liquidity_distressed"] = (out["liquidity_decay_score"] <= 0.2).astype(float)
 
         sector_avg_price = out.groupby(["date", "sector"])["closing_price"].transform("mean")

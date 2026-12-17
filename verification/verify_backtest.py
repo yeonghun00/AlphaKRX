@@ -20,6 +20,7 @@ Usage
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -36,7 +37,9 @@ except ImportError:
     print("  pip install finance-datareader")
     sys.exit(1)
 
-ROOT = Path(__file__).parent.parent
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from ml.backtest.sessions import sessions
 
 
 # ---------------------------------------------------------------------------
@@ -127,25 +130,12 @@ def _next_price(price_df: pd.DataFrame, signal_date_iso: str, use: str = "close"
 
 
 def _price_on(price_df: pd.DataFrame, iso_date: str, use: str = "close") -> float:
-    """
-    Return the price on iso_date (or the next available trading day within 10 days).
-
-    use='close' → closing price  (matches sell date stored in picks.csv sell_date)
-    use='open'  → opening price
-    Falls back to close if open is unavailable.
-    Returns NaN if no data found.
-    """
-    if price_df.empty:
-        return np.nan
+    """Read exactly the requested session and price field."""
     target = pd.Timestamp(iso_date)
-    limit = target + timedelta(days=10)
-    candidates = price_df.index[(price_df.index >= target) & (price_df.index <= limit)]
-    if not len(candidates):
+    if use not in price_df or target not in price_df.index:
         return np.nan
-    row = price_df.loc[candidates[0]]
-    if use == "open" and "open" in price_df.columns and pd.notna(row.get("open")):
-        return float(row["open"])
-    return float(row["close"])
+    value = price_df.at[target, use]
+    return float(value) if pd.notna(value) and value > 0 else np.nan
 
 
 # Keep old names as aliases so any external callers don't break
@@ -194,6 +184,13 @@ def verify_picks(
     price_type = exec_price if exec_price in ("open", "close") else _exec_price_from_col(fwd_col)
     print(f"  Exec price: {price_type}  (inferred from fwd_col: {fwd_col})", flush=True)
 
+    spec = re.fullmatch(r"forward_return_(\d+)d(?:_lag(\d+)_(?:open|close)|_twap(\d+))?(?:_sl([\d.]+))?", fwd_col)
+    if not spec:
+        raise ValueError(f"Cannot verify holding dates without a recognized horizon: {fwd_col}")
+    horizon, lag, twap = (int(value or 0) for value in spec.groups()[:3])
+    stop = float(spec.group(4) or 0) / 100
+    limit = pd.Timestamp(str(picks_df.date.max())) + timedelta(days=3*(horizon + lag)+30)
+    calendar = sessions(str(picks_df.date.min()), limit.strftime("%Y%m%d"))
     stocks = picks_df["stock_code"].unique()
     n_total = len(stocks)
     completed = [0]
@@ -236,6 +233,31 @@ def verify_picks(
                 "status":         "unknown",
             }
 
+            idx = calendar.get_indexer([buy_date_raw])[0]
+            window = calendar[idx:idx + horizon + lag + 1]
+            if idx < 0 or len(window) <= horizon + lag:
+                raise ValueError(f"Signal is outside the exchange calendar: {buy_date_raw}")
+            entries = window[1:1+twap] if twap else window[lag:lag+1]
+            exits = window[horizon-twap+1:horizon+1] if twap else window[-1:]
+            if str(row.get("unfilled", False)).lower() == "true" or row.get("shares", 1) == 0:
+                rec["status"] = "no_fill"
+                rows.append(rec)
+                continue
+            if str(row.get("settled", False)).lower() == "true":
+                rec["status"] = "cash_settlement_requires_source"
+                rows.append(rec)
+                continue
+            if str(row.get("_delayed_exit", False)).lower() == "true":
+                rec["status"] = "halt_delayed_exit"
+                rows.append(rec)
+                continue
+            if ("buy_date" in row and str(row.buy_date) != entries[0]) or (
+                not stop and rec["sell_date"] and rec["sell_date"] != exits[-1]
+            ):
+                rec["status"] = "off_schedule"
+                rows.append(rec)
+                continue
+            rec["buy_date"] = entries[0]
             if is_unavailable:
                 rec["status"] = "delisted_or_unavailable"
                 rows.append(rec)
@@ -254,8 +276,25 @@ def verify_picks(
                 rows.append(rec)
                 continue
 
-            fdr_buy  = _next_price(price_df, _to_iso(buy_date_raw), use=price_type)
-            fdr_sell = _price_on(price_df, sell_date_iso, use=price_type)
+            buys = np.array([_price_on(price_df, _to_iso(d), price_type) for d in entries])
+            weights = np.ones(len(buys))
+            if twap and pd.notna(row.get("entry_costs")):
+                weights = np.array([float(v) for v in str(row.entry_costs).split(",")])
+            fdr_buy = 1 / np.average(1 / buys, weights=weights)
+            if stop:
+                # Reconstruct the close trigger and subsequent fill from external prices.
+                for k in range(lag, lag + horizon):
+                    close = _price_on(price_df, _to_iso(window[k]), "close")
+                    if close <= (1 - stop) * fdr_buy:
+                        fills = [d for d in window[k+1:] if np.isfinite(_price_on(price_df, _to_iso(d), price_type))]
+                        if fills:
+                            exits = fills[:1]
+                        break
+                if exits[-1] != sell_date_raw:
+                    rec["status"] = "off_schedule"
+                    rows.append(rec)
+                    continue
+            fdr_sell = np.mean([_price_on(price_df, _to_iso(d), price_type) for d in exits])
 
             rec["fdr_buy_price"]  = round(fdr_buy,  0) if pd.notna(fdr_buy)  else np.nan
             rec["fdr_sell_price"] = round(fdr_sell, 0) if pd.notna(fdr_sell) else np.nan
@@ -325,6 +364,8 @@ def print_and_save_report(
     lines.append(f"    ✅  Match  (|Δ| ≤ {tolerance:.0%})        : {matched:,}  ({match_rate:.1%})")
     lines.append(f"    ⚠️   Discrepancy (|Δ| > {tolerance:.0%})   : {discrepant:,}")
     lines.append(f"  🔴  Delisted / unavailable      : {delisted:,}  (skipped from accuracy)")
+    for status in ("off_schedule", "no_fill", "cash_settlement_requires_source"):
+        lines.append(f"  {status}: {(verified.status == status).sum():,}")
     lines.append(f"  ❓  No sell date                : {no_sell:,}")
     lines.append(f"  ❓  fdr price missing           : {price_miss:,}")
     lines.append(f"  ❓  BT return missing           : {bt_miss:,}")
@@ -482,7 +523,7 @@ Notes
     print(f"Loading  : {picks_path}")
     picks_df = pd.read_csv(
         picks_path,
-        dtype={"stock_code": str, "date": str, "sell_date": str},
+        dtype={"stock_code": str, "date": str, "buy_date": str, "sell_date": str},
         low_memory=False,
     )
     print(f"  Rows   : {len(picks_df):,}")

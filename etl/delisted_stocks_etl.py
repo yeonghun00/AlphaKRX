@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 def create_database_table(db_path="data/krx_stock_data.db"):
     """Create the delisted_stocks table if it doesn't exist."""
     try:
-        with sqlite3.connect(db_path) as conn:
+        with sqlite3.connect(db_path, timeout=300) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS delisted_stocks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,6 +39,15 @@ def create_database_table(db_path="data/krx_stock_data.db"):
                 )
             """)
             
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS cash_delistings (
+                    stock_code TEXT NOT NULL, last_trade_date TEXT NOT NULL,
+                    payment_date TEXT NOT NULL, net_cash_per_share REAL NOT NULL
+                        CHECK(net_cash_per_share >= 0), source TEXT NOT NULL,
+                    PRIMARY KEY(stock_code, last_trade_date)
+                )
+            """)
+
             # Create index for better performance
             conn.execute("CREATE INDEX IF NOT EXISTS idx_delisted_stocks_code ON delisted_stocks(stock_code)")
             
@@ -71,7 +80,7 @@ def insert_delisted_stocks_to_db(df, db_path="data/krx_stock_data.db"):
         return False
     
     try:
-        with sqlite3.connect(db_path) as conn:
+        with sqlite3.connect(db_path, timeout=300) as conn:
             # Prepare data for insertion
             data_to_insert = []
             for _, row in df.iterrows():
@@ -119,7 +128,7 @@ def insert_delisted_stocks_to_db(df, db_path="data/krx_stock_data.db"):
 def get_database_stats(db_path="data/krx_stock_data.db"):
     """Get statistics for the delisted_stocks table."""
     try:
-        with sqlite3.connect(db_path) as conn:
+        with sqlite3.connect(db_path, timeout=300) as conn:
             cursor = conn.cursor()
             
             # Total records

@@ -174,6 +174,11 @@ def _extract_horizon(picks_csv: Path) -> int:
 # Schedule logic
 # ---------------------------------------------------------------------------
 
+def may_order(status: str, execute: bool) -> bool:
+    """Orders go out only on the execution date; the day before, the signal close does not exist yet."""
+    return execute and status == "today"
+
+
 def compute_next_rebal(run_dir: Path) -> dict:
     """
     Given a run directory, compute the next rebalancing signal date.
@@ -518,6 +523,11 @@ Examples
                         help="Skip DB update step")
     parser.add_argument("--force", action="store_true",
                         help="Force re-run even if rebalancing was already executed")
+    # Frozen forward-test book (docs/PREREGISTRATION.md, trial 67): the backtest's low-turnover book.
+    parser.add_argument("--buy-rank", type=int, default=28, help="New names must rank within this")
+    parser.add_argument("--hold-rank", type=int, default=120, help="Holdings ranked within this are kept")
+    parser.add_argument("--smoothing", type=float, default=0.7,
+                        help="Weight on today's score; the rest on the stock's last smoothed score")
     args = parser.parse_args()
 
     # ── 1. Select run ────────────────────────────────────────────────────
@@ -532,7 +542,12 @@ Examples
         r1 = subprocess.run([sys.executable, "scripts/run_etl.py", "update"], check=False)
         r2 = subprocess.run([sys.executable, "scripts/run_index_etl.py", "--daily-update"], check=False)
         r3 = subprocess.run([sys.executable, "etl/adj_price_etl.py"], check=False)
-        if any(r.returncode != 0 for r in [r1, r2, r3]):
+        # Retail-flow and dividend features: KRX portal flows (own venv, KRX login), DART filings, dividends.
+        recent = (datetime.now() - timedelta(days=30)).strftime("%Y%m%d")
+        r4 = subprocess.run([".venv-krx/bin/python", "etl/krx_portal.py", "--start", recent], check=False)
+        r5 = subprocess.run([sys.executable, "etl/dart_filings.py", "--start", recent], check=False)
+        r6 = subprocess.run([sys.executable, "etl/dart_dividends.py", "--start", recent], check=False)
+        if any(r.returncode != 0 for r in [r1, r2, r3, r4, r5, r6]):
             print("  WARNING: one or more update steps failed. Continuing anyway.")
     else:
         print("\n[1/4] Skipping DB update (--no-update)")
@@ -594,6 +609,14 @@ Examples
 
     model = BaseRanker.load(str(model_path))
     meta  = model.metadata or {}
+    # The backtest refits every January on the latest three years; do the same before a new year's
+    # first signal (scripts/refit_model.py keeps the old model as model_<year>.pkl).
+    signal_year = int(schedule["next_rebal"][:4])
+    if int(str(meta.get("first_signal_date", "0000"))[:4]) < signal_year:
+        print(f"  [Refit] model is for {str(meta.get('first_signal_date'))[:4]}, next signal is {signal_year}: refitting")
+        from scripts.refit_model import refit
+        model = refit(run_name, signal_year, _today_str())
+        meta = model.metadata
 
     # top_n
     top_n = args.top or meta.get("top_n", 10)
@@ -624,28 +647,27 @@ Examples
     if "value" in pred_df.columns:
         pred_df = pred_df[pred_df["value"] > 0].copy()
 
-    # Score
-    pred_df["score"] = model.predict(pred_df)
-    if sector_neutral and "sector" in pred_df.columns:
-        sec_mean = pred_df.groupby("sector")["score"].transform("mean")
-        sec_std  = pred_df.groupby("sector")["score"].transform("std").replace(0, np.nan)
-        pred_df["score_rank"] = (
-            (pred_df["score"] - sec_mean) / sec_std
-        ).replace([np.inf, -np.inf], np.nan).fillna(0.0)
-    else:
-        pred_df["score_rank"] = pred_df["score"]
-
-    pred_df["rank"] = pred_df["score_rank"].rank(ascending=False, method="first").astype(int)
-    new_picks = pred_df.sort_values("rank")
-
     # Current holdings — use state.json when a rebalancing has actually been executed.
     # Never fall back to picks.csv; that generates phantom sells on a fresh/reset account.
-    if state.get("last_executed_rebal") and state.get("run_name") == run_name:
+    same_run = bool(state.get("last_executed_rebal")) and state.get("run_name") == run_name
+    if same_run:
         current_holdings = set(state.get("current_holdings", []))
         print(f"  [State] {len(current_holdings)} holdings loaded from live/state.json")
     else:
         current_holdings = set()
         print(f"  [State] No prior execution recorded — starting fresh (0 holdings, buy-only)")
+
+    # Score, smooth and pick exactly as the backtest's low-turnover book (ml/models/scoring.py)
+    from ml.models.scoring import build_picks, portfolio_scores, rank_scores, smooth_scores
+    pred_df = pred_df.loc[pred_df.value.ge(meta.get("min_daily_value", 0))].copy()
+    pred_df["score"] = portfolio_scores(model, pred_df)
+    prior_scores = state.get("smoothed_scores", {}) if same_run else {}
+    pred_df["score_smoothed"] = smooth_scores(pred_df, "score", prior_scores, args.smoothing)
+    pred_df["score_rank"] = rank_scores(pred_df, "score_smoothed", sector_neutral)
+    pred_df["rank"] = pred_df["score_rank"].rank(ascending=False, method="first").astype(int)
+    new_picks = build_picks(pred_df, "score_rank", "rank", current_holdings, args.hold_rank, top_n,
+                            args.buy_rank)
+    print(f"  buy_rank={args.buy_rank}  hold_rank={args.hold_rank}  smoothing={args.smoothing}")
 
     # Build orders — pass full pred_df (before value filter) for halt detection
     sell_orders, buy_orders, stuck_holdings = build_orders(
@@ -663,12 +685,12 @@ Examples
     print_order_summary(schedule, current_holdings, new_picks, sell_orders, buy_orders, top_n)
 
     # ── 5. Submit orders ──────────────────────────────────────────────────
-    if status == "tomorrow" and not args.execute:
+    if status == "tomorrow":
         print("\n  [Tomorrow] Picks computed. Run with --execute tomorrow before 09:00 KST:")
         print(f"  python3 scripts/run_live.py --run {run_name} --execute")
         return
 
-    if not args.execute:
+    if not may_order(status, args.execute):
         print("\n  [Dry-run] --execute flag not set. No orders submitted.")
         print(f"  To place orders: python3 scripts/run_live.py --run {run_name} --execute")
         return
@@ -737,6 +759,7 @@ Examples
         "run_name":            run_name,
         "last_updated":        datetime.now().isoformat(),
         "stuck_holdings":      list(stuck_holdings) if stuck_holdings else [],
+        "smoothed_scores":     {str(c): float(v) for c, v in zip(pred_df.stock_code, pred_df.score_smoothed)},
     })
 
     print("\n  Done.")

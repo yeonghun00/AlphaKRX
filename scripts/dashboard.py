@@ -104,7 +104,7 @@ def query_universe(db_path: str, date_yyyymmdd: list[str],
 def fig_cumret(results: pd.DataFrame) -> go.Figure:
     cum_p = (1 + results["portfolio_return"]).cumprod()
     cum_b = (1 + results["benchmark_return"]).cumprod()
-    xs    = results["date"].dt.strftime("%Y-%m-%d").tolist()
+    xs    = pd.to_datetime(results.get("period_end", results["date"]).astype(str)).dt.strftime("%Y-%m-%d").tolist()
     alpha = (cum_p - cum_b) * 100
 
     fig = go.Figure()
@@ -124,13 +124,13 @@ def fig_cumret(results: pd.DataFrame) -> go.Figure:
         mode="lines+markers",
         line=dict(color=C_PORT, width=2.5),
         marker=dict(size=8, symbol="circle"),
-        hovertemplate="%{x}<br>Portfolio: %{y:.1f}%<br>Alpha: %{customdata:+.1f}%<extra></extra>",
+        hovertemplate="%{x}<br>Portfolio: %{y:.1f}%<br>Benchmark spread: %{customdata:+.1f}%<extra></extra>",
         customdata=alpha,
     ))
     fig.update_layout(
         title="Cumulative Return — Portfolio vs Benchmark",
         xaxis=dict(
-            title="Rebalance Date",
+            title="Period end",
             rangeslider=dict(visible=True, thickness=0.07),
             rangeselector=dict(bgcolor="#21262d", buttons=[
                 dict(count=1, label="2023", step="year", stepmode="todate"),
@@ -308,7 +308,7 @@ def fig_3d_risk_return(results: pd.DataFrame, universe_df: pd.DataFrame) -> go.F
         zi    = results.loc[mask, "ic_spearman"].values if has_ic else np.zeros(mask.sum())
         ds    = results.loc[mask, "date"].dt.strftime("%Y-%m-%d").tolist()
         alpha_vals = yi - xi
-        txt = [f"<b>{d}</b><br>Benchmark: {bx:+.1f}%<br>Portfolio: {by:+.1f}%<br>Alpha: {a:+.1f}%<br>IC: {ic:.3f}"
+        txt = [f"<b>{d}</b><br>Benchmark: {bx:+.1f}%<br>Portfolio: {by:+.1f}%<br>Benchmark spread: {a:+.1f}%<br>IC: {ic:.3f}"
                for d, bx, by, a, ic in zip(ds, xi, yi, alpha_vals, zi)]
         fig.add_trace(go.Scatter3d(
             x=xi, y=yi, z=zi,
@@ -331,13 +331,13 @@ def fig_3d_risk_return(results: pd.DataFrame, universe_df: pd.DataFrame) -> go.F
     z_ic_mean = float(z.mean()) if has_ic else 0
     fig.add_trace(go.Scatter3d(
         x=[-lim, lim], y=[-lim, lim], z=[z_ic_mean, z_ic_mean],
-        mode="lines", name="Zero Alpha",
+        mode="lines", name="Zero spread",
         line=dict(color="rgba(255,255,255,0.3)", width=2, dash="dash"),
         hoverinfo="skip",
     ))
 
     fig.update_layout(
-        title="3D Alpha Decomposition — Market Return × Portfolio Return × IC  (drag: rotate)",
+        title="Benchmark-relative returns — Market Return × Portfolio Return × IC  (drag: rotate)",
         scene=dict(
             bgcolor="#0d1117",
             xaxis=dict(title="Market Return (%)", gridcolor="#30363d"),
@@ -416,20 +416,14 @@ def fig_annual_sharpe(results: pd.DataFrame) -> go.Figure:
     rows = []
     yearly = results.groupby("year") if "year" in results.columns else [(None, results)]
     rebals_per_year = max(len(results) / results["year"].nunique(), 1) if "year" in results.columns else len(results)
-    for yr, grp in yearly:
-        ret  = grp["portfolio_return"]
-        tr   = (1 + ret).prod() - 1
-        vol  = ret.std() * np.sqrt(len(grp))       # annualized with actual rebal count
-        sh   = tr / vol if vol > 0 else 0
-        rows.append({"Year": str(yr), "Sharpe": sh, "Return": tr * 100})
-    # Overall
-    ret  = results["portfolio_return"]
-    n_yr = results["year"].nunique() if "year" in results.columns else 1
-    vol  = ret.std() * np.sqrt(len(ret) / n_yr)
-    tr   = (1 + ret).prod() - 1
-    ann  = (1 + tr) ** (1 / n_yr) - 1
-    sh   = ann / vol if vol > 0 else 0
-    rows.append({"Year": "Overall", "Sharpe": sh, "Return": tr * 100})
+    if {"period_start", "period_end"}.issubset(results):
+        start = pd.to_datetime(results.period_start.astype(str)).min()
+        end = pd.to_datetime(results.period_end.astype(str)).max()
+        rebals_per_year = len(results) * 365.2425 / max((end - start).days, 1)
+    for yr, grp in [*yearly, ("Overall", results)]:
+        ret = grp["portfolio_return"]
+        sh = ret.mean() / ret.std() * np.sqrt(rebals_per_year) if ret.std() > 0 else np.nan
+        rows.append({"Year": str(yr), "Sharpe": sh, "Return": ((1 + ret).prod() - 1) * 100})
 
     df     = pd.DataFrame(rows)
     colors = [C_GREEN if v >= 1 else C_YEL if v >= 0 else C_RED for v in df["Sharpe"]]
@@ -453,8 +447,8 @@ def fig_annual_sharpe(results: pd.DataFrame) -> go.Figure:
 
 def fig_drawdown(results: pd.DataFrame) -> go.Figure:
     cum      = (1 + results["portfolio_return"]).cumprod()
-    drawdown = (cum / cum.cummax() - 1) * 100
-    xs       = results["date"].dt.strftime("%Y-%m-%d").tolist()
+    drawdown = (cum / cum.cummax().clip(lower=1) - 1) * 100
+    xs       = pd.to_datetime(results.get("period_end", results["date"]).astype(str)).dt.strftime("%Y-%m-%d").tolist()
     fig      = go.Figure()
     fig.add_trace(go.Scatter(
         x=xs, y=drawdown, fill="tozeroy",

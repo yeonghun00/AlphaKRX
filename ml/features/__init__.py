@@ -26,6 +26,9 @@ from ml.features import (  # noqa: F401
     macro_interaction,
     earnings_momentum,
     earnings_quality,
+    value_flow,
+    events,
+    lottery,
 )
 
 from ml.features._pipeline import FeatureEngineer

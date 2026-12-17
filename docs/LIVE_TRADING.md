@@ -52,6 +52,29 @@ On execution day:
 
 ---
 
+## Forward Paper Test (frozen 2026-12-08)
+
+The frozen book is `alpha1_deadline` with the backtest's low-turnover rules, which are the defaults:
+buy rank 28, hold rank 120, score smoothing 0.7 (see `docs/PREREGISTRATION.md`, Forward test).
+Keep `KIWOOM_MOCK=true`.
+
+```bash
+python3 scripts/run_live.py --run alpha1_deadline            # dry-run
+python3 scripts/run_live.py --run alpha1_deadline --execute  # mock orders on execution day
+```
+
+Before the first signal of a new year the script refits the model on the latest three years (`scripts/refit_model.py`, about 10 minutes; the old model is kept as `model_<year>.pkl`).
+Smoothed scores carry over in `live/state.json` (`smoothed_scores`); do not delete it between
+rebalances. The update step also refreshes KRX investor flows (`.venv-krx`, `KRX_ID`/`KRX_PW` in
+`.env`), DART filings and dividends (DART key in `config.json`).
+
+Manual each quarter: download the DART financial ZIPs (BS, PL, CF, CE) from
+https://opendart.fss.or.kr/disclosureinfo/fnltt/dwld/main.do into `data/raw_financial/`, then run
+`python3 scripts/run_etl.py update`. Without them the value and profitability features go empty
+180 days after the last filing.
+
+---
+
 ## Rebalance Schedule Logic
 
 ```

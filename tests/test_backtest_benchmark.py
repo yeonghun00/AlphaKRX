@@ -48,11 +48,11 @@ class TestLoadBenchmarkReturns:
         """)
         
         data = [
-            ("20200101", "KOSPI_코스피_200", 300.0),
-            ("20200102", "KOSPI_코스피_200", 305.0),
-            ("20200103", "KOSPI_코스피_200", 302.0),
-            ("20200106", "KOSPI_코스피_200", 308.0),
-            ("20200107", "KOSPI_코스피_200", 310.0),
+            ("20200102", "KOSPI_코스피_200", 300.0),
+            ("20200103", "KOSPI_코스피_200", 305.0),
+            ("20200106", "KOSPI_코스피_200", 302.0),
+            ("20200107", "KOSPI_코스피_200", 308.0),
+            ("20200108", "KOSPI_코스피_200", 310.0),
         ]
         conn.executemany(
             "INSERT INTO index_daily_prices VALUES (?, ?, ?)",
@@ -68,15 +68,15 @@ class TestLoadBenchmarkReturns:
         """Should compute correct forward returns for given horizon."""
         result = load_benchmark_returns(temp_db, "KOSPI_코스피_200", horizon=1)
         
-        assert "20200101" in result
-        assert result["20200101"] == pytest.approx((305.0 / 300.0) - 1)
+        assert "20200102" in result
+        assert result["20200102"] == pytest.approx((305.0 / 300.0) - 1)
 
     def test_load_respects_horizon(self, temp_db):
         """Different horizons should give different results."""
         r1 = load_benchmark_returns(temp_db, "KOSPI_코스피_200", horizon=1)
         r2 = load_benchmark_returns(temp_db, "KOSPI_코스피_200", horizon=2)
         
-        assert r1["20200101"] != r2["20200101"]
+        assert r1["20200102"] != r2["20200102"]
 
     def test_missing_index_returns_empty(self, temp_db):
         """Missing index code should return empty dict."""

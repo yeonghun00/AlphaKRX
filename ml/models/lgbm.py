@@ -15,6 +15,8 @@ from .base import BaseRanker
 def _ic_eval(y_pred: np.ndarray, dataset: lgb.Dataset) -> tuple:
     """Custom eval metric: Spearman IC (higher = better rank prediction)."""
     y_true = dataset.get_label()
+    if np.ptp(y_pred) == 0 or np.ptp(y_true) == 0:
+        return "ic", 0.0, True
     corr = _spearmanr(y_pred, y_true).statistic
     return "ic", float(corr) if not np.isnan(corr) else 0.0, True
 
@@ -22,6 +24,11 @@ def _ic_eval(y_pred: np.ndarray, dataset: lgb.Dataset) -> tuple:
 
 class LGBMRanker(BaseRanker):
     """LightGBM ranking model using LambdaRank for cross-sectional stock ranking."""
+
+    # Default ensemble size. 1 = single model (legacy behavior). >1 trains
+    # multiple boosters with distinct seeds and averages predictions to
+    # damp degenerate-fold variance (e.g. 2019 best_iter=1, 2021 best_iter=22).
+    n_seeds: int = 1
 
     BEST_PARAMS = {
         "objective": "huber",
@@ -55,6 +62,31 @@ class LGBMRanker(BaseRanker):
         groups = sorted_df.groupby("date", sort=True).size().values
         return sorted_df, groups
 
+    def _train_one(
+        self,
+        params: Dict,
+        train_data: lgb.Dataset,
+        val_data: Optional[lgb.Dataset],
+        verbose: bool,
+    ) -> lgb.Booster:
+        callbacks = []
+        if verbose:
+            callbacks.append(lgb.log_evaluation(period=100))
+        if val_data is not None:
+            callbacks.append(lgb.early_stopping(self.patience, first_metric_only=True, verbose=verbose))
+            return lgb.train(
+                params, train_data,
+                num_boost_round=params.get("n_estimators", 3000),
+                valid_sets=[val_data],
+                feval=_ic_eval,
+                callbacks=callbacks,
+            )
+        return lgb.train(
+            params, train_data,
+            num_boost_round=params.get("n_estimators", 3000),
+            callbacks=callbacks or None,
+        )
+
     def train(
         self,
         train_df: pd.DataFrame,
@@ -82,65 +114,93 @@ class LGBMRanker(BaseRanker):
         else:
             weight = time_weight
 
-        train_data = lgb.Dataset(
-            X_train, label=y_train, weight=weight,
-            feature_name=self.feature_cols, group=train_groups,
-        )
-        callbacks = [lgb.log_evaluation(period=100)]
-
-        if val_df is not None and len(val_df) > 0:
+        has_val = val_df is not None and len(val_df) > 0
+        X_val = y_val = val_groups = None
+        if has_val:
             if is_ranking:
                 val_df, val_groups = self._compute_groups(val_df)
             else:
                 val_groups = None
             X_val = val_df[self.feature_cols].to_numpy()
             y_val = val_df[self.target_col].to_numpy()
-            val_data = lgb.Dataset(
-                X_val, label=y_val, reference=train_data, group=val_groups,
-            )
-            callbacks.append(lgb.early_stopping(self.patience, first_metric_only=True))
-            self.model = lgb.train(
-                params, train_data,
-                num_boost_round=params.get("n_estimators", 3000),
-                valid_sets=[val_data],
-                feval=_ic_eval,
-                callbacks=callbacks,
-            )
-        else:
-            self.model = lgb.train(
-                params, train_data,
-                num_boost_round=params.get("n_estimators", 3000),
-                callbacks=callbacks,
-            )
 
-        self.logger.info("Trained LGBMRanker with %s samples", len(train_df))
+        n = max(1, int(self.n_seeds))
+        base_seed = int(params.get("seed", 42))
+        boosters: List[lgb.Booster] = []
+        for i in range(n):
+            if n == 1:
+                seed_params = params  # legacy path: identical to single-model behavior
+            else:
+                seed_params = dict(params)
+                # Distinct seeds for every source of stochasticity so the
+                # boosters are decorrelated, not just identically retrained.
+                seed_params["seed"] = base_seed + i * 1000
+                seed_params["bagging_seed"] = base_seed + i * 1000 + 1
+                seed_params["feature_fraction_seed"] = base_seed + i * 1000 + 2
+                seed_params["data_random_seed"] = base_seed + i * 1000 + 3
+                print(f"  [Seed {i+1}/{n}] training...", flush=True)
+            # Fresh Dataset per seed — LightGBM bakes data_random_seed into the
+            # Dataset on first train() call and refuses to change it afterward.
+            train_data = lgb.Dataset(
+                X_train, label=y_train, weight=weight,
+                feature_name=self.feature_cols, group=train_groups,
+            )
+            val_data = None
+            if has_val:
+                val_data = lgb.Dataset(
+                    X_val, label=y_val, reference=train_data, group=val_groups,
+                )
+            booster = self._train_one(seed_params, train_data, val_data, verbose=(i == 0))
+            boosters.append(booster)
+            if n > 1:
+                print(
+                    f"  [Seed {i+1}/{n}] done (best_iter={getattr(booster, 'best_iteration', '?')})",
+                    flush=True,
+                )
+
+        self.models = boosters
+        self.model = boosters[0]  # back-compat: feature_importance, num_trees, etc.
+
+        self.logger.info(
+            "Trained LGBMRanker with %s samples (ensemble size=%d)", len(train_df), n,
+        )
         return self
 
+    def _predict_one(self, booster: lgb.Booster, X: np.ndarray, swa: bool) -> np.ndarray:
+        if not swa:
+            return booster.predict(X)
+        n = booster.best_iteration  # 1-indexed in LightGBM 4.x
+        total = booster.num_trees()
+        # Average three checkpoints along the gradient path.
+        # At degenerate best_iter (e.g. 23): averages [1, 23, 73] —
+        # pulls the prediction toward a slightly more trained state
+        # without relying on a single noisy stopping point.
+        iters = sorted({max(1, n - 50), n, min(total, n + 50)})
+        return np.mean(
+            [booster.predict(X, num_iteration=i) for i in iters], axis=0
+        )
+
     def predict(self, df: pd.DataFrame, swa: bool = False) -> np.ndarray:
-        if self.model is None:
+        boosters = getattr(self, "models", None) or ([self.model] if self.model is not None else [])
+        if not boosters:
             raise ValueError("Model not trained. Call train() first.")
         X = df[self.feature_cols].to_numpy()
-        if swa:
-            n = self.model.best_iteration  # 1-indexed in LightGBM 4.x
-            total = self.model.num_trees()
-            # Average three checkpoints along the gradient path.
-            # At degenerate best_iter (e.g. 23): averages [1, 23, 73] —
-            # pulls the prediction toward a slightly more trained state
-            # without relying on a single noisy stopping point.
-            iters = sorted({max(1, n - 50), n, min(total, n + 50)})
-            return np.mean(
-                [self.model.predict(X, num_iteration=i) for i in iters], axis=0
-            )
-        return self.model.predict(X)
+        if len(boosters) == 1:
+            return self._predict_one(boosters[0], X, swa)
+        # Ensemble: average predictions across all seed boosters.
+        preds = [self._predict_one(b, X, swa) for b in boosters]
+        return np.mean(preds, axis=0)
 
     def feature_importance(self) -> pd.DataFrame:
-        if self.model is None:
+        boosters = getattr(self, "models", None) or ([self.model] if self.model is not None else [])
+        if not boosters:
             raise ValueError("Model not trained.")
+        # Average gain importance across the ensemble.
+        gains = np.mean(
+            [b.feature_importance(importance_type="gain") for b in boosters], axis=0,
+        )
         return (
-            pd.DataFrame({
-                "feature": self.feature_cols,
-                "importance": self.model.feature_importance(importance_type="gain"),
-            })
+            pd.DataFrame({"feature": self.feature_cols, "importance": gains})
             .sort_values("importance", ascending=False)
             .reset_index(drop=True)
         )

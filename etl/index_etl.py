@@ -34,8 +34,11 @@ class IndexETLPipeline:
 
     def _get_connection(self) -> sqlite3.Connection:
         if self._conn is None:
-            self._conn = sqlite3.connect(self.db_path)
+            self._conn = sqlite3.connect(self.db_path, timeout=300)
             self._conn.row_factory = sqlite3.Row
+            for pragma in ("journal_mode=WAL", "synchronous=NORMAL",
+                           "cache_size=-262144", "wal_autocheckpoint=50000"):
+                self._conn.execute(f"PRAGMA {pragma}")
         return self._conn
 
     def close(self):
@@ -339,7 +342,6 @@ class IndexETLPipeline:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, prices)
 
-        conn.commit()
         return len(prices)
 
     def process_bond_indices(self, records: List[Dict]) -> int:
@@ -395,7 +397,6 @@ class IndexETLPipeline:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, prices)
 
-        conn.commit()
         return len(prices)
 
     def process_government_bonds(self, records: List[Dict]) -> int:
@@ -464,7 +465,6 @@ class IndexETLPipeline:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, prices)
 
-        conn.commit()
         return len(prices)
 
     def process_derivatives(self, records: List[Dict]) -> int:
@@ -513,11 +513,14 @@ class IndexETLPipeline:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """, prices)
 
-        conn.commit()
         return len(prices)
 
-    def process_all_index_data(self, index_data: Dict[str, List[Dict]]) -> Dict[str, int]:
-        """Process all index data from API fetch."""
+    def commit(self):
+        if self._conn:
+            self._conn.commit()
+
+    def process_all_index_data(self, index_data: Dict[str, List[Dict]], commit: bool = True) -> Dict[str, int]:
+        """Write one date's index data. All types land in one transaction, so a date is never half-stored."""
         results = {}
 
         if 'kospi_index' in index_data:
@@ -535,6 +538,8 @@ class IndexETLPipeline:
         if 'derivatives' in index_data:
             results['derivatives'] = self.process_derivatives(index_data['derivatives'])
 
+        if commit:
+            self.commit()
         return results
 
     def check_date_exists(self, date: str, table: str = 'index_daily_prices') -> bool:

@@ -5,6 +5,8 @@ from typing import Optional
 
 import pandas as pd
 
+from .sessions import sessions
+
 
 BENCHMARK_INDEX_MAP: dict[str, Optional[str]] = {
     "kospi200": "KOSPI_코스피_200",
@@ -38,6 +40,7 @@ def load_benchmark_returns(
     if idx.empty:
         print(f"[Benchmark] WARNING: no data for {index_code}", flush=True)
         return {}
-    idx = idx.sort_values("date").reset_index(drop=True)
-    idx["fwd"] = idx["closing_index"].shift(-horizon) / idx["closing_index"] - 1
-    return dict(zip(idx["date"], idx["fwd"].where(idx["fwd"].notna())))
+    calendar = sessions(idx.date.min(), idx.date.max())
+    close = idx.set_index("date").closing_index.reindex(calendar)
+    close = close.where(close.gt(0))
+    return (close.shift(-horizon) / close - 1).dropna().to_dict()

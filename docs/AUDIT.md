@@ -1,5 +1,7 @@
 # AlphaKRX — Quant Review Checklist
 
+> Historical examples and performance claims on this page predate the session-calendar and filing-vintage corrections. For current research assumptions see [backtest evaluation](bias/EVAL.md).
+
 A systematic checklist for reviewing this codebase. For each check: **where to look in the code**, **what query to run on the data**, and **what a red flag looks like**.
 
 ---

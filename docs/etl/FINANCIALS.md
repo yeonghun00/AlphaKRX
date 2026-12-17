@@ -1,5 +1,7 @@
 # Financials Schema
 
+> Historical examples and performance claims on this page predate the session-calendar and filing-vintage corrections. Research features read `financial_vintages` from the archive loader. Historical `financial_periods.available_date` values are estimated deadlines. See [filing availability](../bias/DATA.md).
+
 **ETL source:** `etl/financial_etl.py`
 **Data source:** Manual ZIP downloads from DART (https://opendart.fss.or.kr/disclosureinfo/fnltt/dwld/main.do)
 

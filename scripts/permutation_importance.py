@@ -76,29 +76,16 @@ def run(args: argparse.Namespace) -> None:
     baseline_ics: list[float] = []
     fold_years: list[int] = []
 
+    from ml.backtest.sessions import sessions, purged_training
+    calendar = sessions(args.start, args.end)
+    start = calendar.searchsorted(splits[0][1].date.min())
+    evaluation = calendar[start:-args.horizon:args.horizon]
     for train_df, test_df, info in splits:
         test_year = int(info["test_year"])
         fold_years.append(test_year)
 
-        # Replicate backtest's val split + embargo
-        train_years_list = sorted(train_df["date"].str[:4].unique())
-        val_year = train_years_list[-1]
-        sub_train = train_df[train_df["date"].str[:4] != val_year]
-        val_df = train_df[train_df["date"].str[:4] == val_year]
-        if sub_train.empty:
-            sub_train, val_df = train_df, None
-
-        # Embargo
-        all_dates = sorted(pd.concat([train_df["date"], test_df["date"]]).unique())
-        test_start = min(test_df["date"])
-        embargo_days = args.horizon + 1
-        if test_start in all_dates:
-            idx = all_dates.index(test_start)
-            if idx > embargo_days:
-                cutoff = all_dates[idx - embargo_days]
-                sub_train = sub_train[sub_train["date"] < cutoff].copy()
-                if val_df is not None:
-                    val_df = val_df[val_df["date"] < cutoff].copy()
+        sub_train, val_df = purged_training(train_df, test_df.date.min(), calendar,
+                                            args.horizon + 1, target_col)
 
         if sub_train.empty:
             print(f"[Fold {test_year}] skipped — empty after embargo", flush=True)
@@ -107,15 +94,15 @@ def run(args: argparse.Namespace) -> None:
             baseline_ics.append(float("nan"))
             continue
 
-        model = ModelClass(feature_cols=feature_cols, target_col=target_col, time_decay=0.4)
+        model = ModelClass(feature_cols=feature_cols, target_col=target_col, time_decay=0.2)
         model.patience = args.patience
         model.train(sub_train, val_df if (val_df is not None and len(val_df) > 100) else None, params=params)
 
         # Baseline IC on test set (rebalance dates only, same cadence as backtest)
-        test_dates = sorted(test_df["date"].unique())[::args.horizon]
+        test_dates = evaluation
         test_rebal = test_df[test_df["date"].isin(test_dates)].copy()
-        test_rebal["_score"] = model.predict(test_rebal)
-        baseline_ic = _ic(test_rebal["_score"].values, test_rebal[fwd_col].values)
+        test_rebal["_score"] = model.predict(test_rebal, swa=True)
+        baseline_ic = np.nanmean([_ic(g["_score"], g[fwd_col]) for _, g in test_rebal.groupby("date")])
         baseline_ics.append(baseline_ic)
         print(
             f"[Fold {test_year}] trained  best_iter={model.model.best_iteration}  "
@@ -126,9 +113,9 @@ def run(args: argparse.Namespace) -> None:
         rng = np.random.default_rng(seed=42)
         for feat in feature_cols:
             permuted = test_rebal.copy()
-            permuted[feat] = rng.permutation(permuted[feat].values)
-            permuted["_score_p"] = model.predict(permuted)
-            perm_ic = _ic(permuted["_score_p"].values, permuted[fwd_col].values)
+            permuted[feat] = permuted.groupby("date")[feat].transform(lambda values: rng.permutation(values))
+            permuted["_score_p"] = model.predict(permuted, swa=True)
+            perm_ic = np.nanmean([_ic(g["_score_p"], g[fwd_col]) for _, g in permuted.groupby("date")])
             ic_drop = baseline_ic - perm_ic  # positive = feature helped
             fold_results[feat].append(ic_drop)
 

@@ -5,7 +5,7 @@ Unified ETL Runner
 Single entry point for all 3 active ETL pipelines:
   1. Prices (daily_prices)
   2. Delisted stocks (delisted_stocks)
-  3. Financials (financial_periods, financial_items_*)
+  3. Financials (financial_vintages)
 
 NOTE: Index constituents ETL was REMOVED (2026-04-07) — confirmed lookahead bias.
 See docs/AUDIT.md ISSUE 9 for full details.
@@ -37,13 +37,14 @@ sys.path.insert(0, str(PROJECT_ROOT / "etl"))
 
 from config import load_config
 from etl.price_etl import CleanETLPipeline
-from etl.krx_api import KRXAPI
+from etl.krx_api import KRXAPI, KRXFetchError, fetch_ordered
 from etl.delisted_stocks_etl import (
     download_delisted_stocks,
     create_database_table,
     insert_delisted_stocks_to_db,
 )
 from etl.financial_etl import FinancialDataLoader
+from etl.delisting_settlements import fill_proxy_settlements
 
 logging.basicConfig(
     level=logging.INFO,
@@ -55,7 +56,6 @@ logger = logging.getLogger("run_etl")
 PIPELINES = ["prices", "delisted", "financial"]  # "index" removed (2026-04-07 lookahead bias)
 
 # Marker file for tracking processed financial ZIPs
-FINANCIAL_MARKER = PROJECT_ROOT / "data" / "raw_financial" / ".processed_files"
 
 
 # ---------------------------------------------------------------------------
@@ -99,17 +99,11 @@ def _next_month(dt: datetime) -> datetime:
     return dt.replace(month=dt.month + 1, day=1)
 
 
-def _get_processed_financial_files() -> Set[str]:
-    """Read the set of already-processed financial ZIP filenames."""
-    if FINANCIAL_MARKER.exists():
-        return set(FINANCIAL_MARKER.read_text().strip().splitlines())
-    return set()
-
-
-def _save_processed_financial_files(files: Set[str]):
-    """Persist the set of processed financial ZIP filenames."""
-    FINANCIAL_MARKER.parent.mkdir(parents=True, exist_ok=True)
-    FINANCIAL_MARKER.write_text("\n".join(sorted(files)) + "\n")
+def _get_processed_financial_files(db_path: str) -> Set[str]:
+    with sqlite3.connect(db_path, timeout=300) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='financial_archive_imports'").fetchone():
+            return set()
+        return {row[0] for row in conn.execute("SELECT filename FROM financial_archive_imports")}
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +116,7 @@ def print_status(db_path: str, raw_financial_dir: Path, skip: List[str]):
     print("  ETL Pipeline Status")
     print("=" * 60)
 
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=300)
     cursor = conn.cursor()
 
     # --- Prices ---
@@ -162,17 +156,17 @@ def print_status(db_path: str, raw_financial_dir: Path, skip: List[str]):
         raw_dir = raw_financial_dir
         all_zips = sorted(raw_dir.glob("*.zip")) if raw_dir.exists() else []
         all_zips = [f for f in all_zips if "_CE_" not in f.name]
-        processed = _get_processed_financial_files()
+        processed = _get_processed_financial_files(db_path)
         new_zips = [f for f in all_zips if f.name not in processed]
 
         try:
-            cursor.execute("SELECT COUNT(*) FROM financial_periods")
-            periods = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM financial_vintages")
+            records = cursor.fetchone()[0]
         except sqlite3.OperationalError:
-            periods = 0
+            records = 0
 
         print(f"\n  Financials")
-        print(f"    Periods in DB : {periods}")
+        print(f"    Vintage rows  : {records}")
         print(f"    ZIP files     : {len(all_zips)} total, {len(new_zips)} new")
 
     conn.close()
@@ -183,108 +177,71 @@ def print_status(db_path: str, raw_financial_dir: Path, skip: List[str]):
 # Pipeline runners
 # ---------------------------------------------------------------------------
 
+def _cache_dir(db_path: str) -> Path:
+    """Raw KRX responses live next to the real DB file (follows the data/ symlink)."""
+    return Path(db_path).resolve().parent / "raw_krx"
+
+
+def _load_prices(db_path: str, config: dict, markets: List[str], workers: int, dates: List[str]) -> dict:
+    """Fetch dates concurrently, write them in date order, report dates that failed."""
+    pipeline = CleanETLPipeline(db_path)
+    api = KRXAPI(config["api"]["auth_key"], config.get("api", {}), cache_dir=_cache_dir(db_path))
+    days_ok = records = 0
+    failed = []
+    fetch = lambda day: api.fetch_data_for_date_parallel(day, markets)
+    for i, (day, result) in enumerate(fetch_ordered(fetch, dates, workers), 1):
+        if isinstance(result, KRXFetchError):
+            logger.error(f"  {day}: {result}")
+            failed.append(day)
+            continue
+        rows = [r for recs in result.values() for r in recs]
+        if rows:  # empty for every market = holiday
+            records += pipeline.process_data(rows, commit=False)["prices_processed"]
+            days_ok += 1
+        if i % 100 == 0:
+            # One commit per 100 days: each scattered (stock_code, date) index page is written once
+            # per batch instead of once per day. A crash loses at most this batch, which then
+            # reloads from the raw cache.
+            pipeline.commit()
+            logger.info(f"  Progress: {i}/{len(dates)} dates (at {day})")
+    pipeline.commit()
+    pipeline.close()
+    return {"days_processed": days_ok, "records": records, "failed_dates": failed}
+
+
 def run_prices_update(db_path: str, config: dict, markets: List[str], workers: int):
     """Update prices: fetch from MAX(date)+1 to today, skip existing."""
     logger.info("--- Prices: update ---")
-    pipeline = CleanETLPipeline(db_path)
-    api = KRXAPI(config["api"]["auth_key"], config.get("api", {}))
-
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT MAX(date) FROM daily_prices")
-        row = cursor.fetchone()
-        max_date = row[0] if row and row[0] else None
-        conn.close()
+        with sqlite3.connect(db_path, timeout=300) as conn:
+            max_date = conn.execute("SELECT MAX(date) FROM daily_prices").fetchone()[0]
     except sqlite3.OperationalError:
         max_date = None
-
     if not max_date:
         logger.warning("No existing price data found. Use 'backfill' mode to load historical data.")
         return {"days_processed": 0, "records": 0}
 
     start_dt = datetime.strptime(max_date, "%Y%m%d") + timedelta(days=1)
-    end_dt = datetime.now()
-
-    if start_dt > end_dt:
+    dates = _trading_weekdays(start_dt, datetime.now())
+    if not dates:
         logger.info("Prices already up to date.")
         return {"days_processed": 0, "records": 0}
-
-    dates_to_fetch = _trading_weekdays(start_dt, end_dt)
-
-    # Filter out dates that already exist
-    existing = pipeline.get_existing_dates(dates_to_fetch[0], dates_to_fetch[-1]) if dates_to_fetch else set()
-    dates_to_fetch = [d for d in dates_to_fetch if d not in existing]
-
-    if not dates_to_fetch:
-        logger.info("Prices already up to date (all weekdays present).")
-        return {"days_processed": 0, "records": 0}
-
-    logger.info(f"Fetching prices for {len(dates_to_fetch)} days ({dates_to_fetch[0]} ~ {dates_to_fetch[-1]})")
-
-    days_ok = 0
-    total_records = 0
-    for date_str in dates_to_fetch:
-        try:
-            market_data = api.fetch_data_for_date_parallel(date_str, markets, is_backfill=False)
-            raw_data = []
-            for records in market_data.values():
-                raw_data.extend(records)
-            if raw_data:
-                result = pipeline.process_data(raw_data)
-                total_records += result["prices_processed"]
-                days_ok += 1
-                logger.info(f"  {date_str}: {result['prices_processed']} records")
-            else:
-                logger.info(f"  {date_str}: no data (holiday/weekend or pre-market)")
-        except Exception as e:
-            logger.error(f"  {date_str}: error - {e}")
-
-    pipeline.close()
-    return {"days_processed": days_ok, "records": total_records}
+    logger.info(f"Fetching prices for {len(dates)} days ({dates[0]} ~ {dates[-1]})")
+    return _load_prices(db_path, config, markets, workers, dates)
 
 
 def run_prices_backfill(db_path: str, config: dict, markets: List[str], workers: int,
                         start_date: str, end_date: str):
-    """Backfill prices for a date range, skipping existing."""
+    """Backfill prices for a date range, skipping dates already in the DB."""
     logger.info("--- Prices: backfill ---")
-    pipeline = CleanETLPipeline(db_path)
-    api = KRXAPI(config["api"]["auth_key"], config.get("api", {}))
-
-    start_dt = datetime.strptime(start_date, "%Y%m%d")
-    end_dt = datetime.strptime(end_date, "%Y%m%d")
-    all_dates = _trading_weekdays(start_dt, end_dt)
-
-    existing = pipeline.get_existing_dates(start_date, end_date)
-    dates_to_fetch = [d for d in all_dates if d not in existing]
-
-    if not dates_to_fetch:
+    all_dates = _trading_weekdays(datetime.strptime(start_date, "%Y%m%d"), datetime.strptime(end_date, "%Y%m%d"))
+    existing = CleanETLPipeline(db_path).get_existing_dates(start_date, end_date)
+    dates = [d for d in all_dates if d not in existing]
+    if not dates:
         logger.info("All dates already present. Nothing to backfill.")
         return {"days_processed": 0, "records": 0}
-
-    logger.info(f"Backfilling {len(dates_to_fetch)} / {len(all_dates)} days")
-
-    days_ok = 0
-    total_records = 0
-    for date_str in dates_to_fetch:
-        try:
-            market_data = api.fetch_data_for_date_parallel(date_str, markets, is_backfill=True)
-            raw_data = []
-            for records in market_data.values():
-                raw_data.extend(records)
-            if raw_data:
-                result = pipeline.process_data(raw_data)
-                total_records += result["prices_processed"]
-                days_ok += 1
-                if days_ok % 20 == 0:
-                    logger.info(f"  Progress: {days_ok}/{len(dates_to_fetch)} days")
-            else:
-                logger.info(f"  {date_str}: no data (holiday/weekend or pre-market)")
-        except Exception as e:
-            logger.error(f"  {date_str}: error - {e}")
-
-    pipeline.close()
-    return {"days_processed": days_ok, "records": total_records}
+    logger.info(f"Backfilling {len(dates)} / {len(all_dates)} days with {workers} concurrent requests")
+    return _load_prices(db_path, config, markets, workers, dates)
 
 
 def run_delisted(db_path: str):
@@ -298,7 +255,12 @@ def run_delisted(db_path: str):
     create_database_table(db_path)
     insert_delisted_stocks_to_db(df, db_path)
     logger.info(f"Loaded {len(df)} delisted stocks")
-    return {"status": "done", "records": len(df)}
+    with sqlite3.connect(db_path, timeout=300) as conn:
+        has_prices = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='daily_prices'").fetchone() and conn.execute(
+            "SELECT 1 FROM daily_prices LIMIT 1").fetchone()
+    settlements = fill_proxy_settlements(db_path) if has_prices else 0
+    return {"status": "done", "records": len(df), "proxy_settlements": settlements}
 
 
 def run_financial_update(db_path: str, raw_dir: Path):
@@ -311,7 +273,7 @@ def run_financial_update(db_path: str, raw_dir: Path):
     all_zips = sorted(raw_dir.glob("*.zip"))
     all_zips = [f for f in all_zips if "_CE_" not in f.name]
 
-    processed = _get_processed_financial_files()
+    processed = _get_processed_financial_files(db_path)
     new_zips = [f for f in all_zips if f.name not in processed]
 
     if not new_zips:
@@ -326,6 +288,7 @@ def run_financial_update(db_path: str, raw_dir: Path):
 
     files_ok = 0
     total_items = 0
+    failed = []
     for zip_path in new_zips:
         try:
             periods, items = loader.process_file(zip_path)
@@ -335,11 +298,11 @@ def run_financial_update(db_path: str, raw_dir: Path):
             logger.info(f"  {zip_path.name}: {items} items")
         except Exception as e:
             logger.error(f"  {zip_path.name}: error - {e}")
+            failed.append(zip_path.name)
 
     loader.close()
 
-    _save_processed_financial_files(processed)
-    return {"files_processed": files_ok, "total_items": total_items}
+    return {"files_processed": files_ok, "total_items": total_items, "failed_files": failed}
 
 
 def run_financial_backfill(db_path: str, raw_dir: Path):
@@ -358,11 +321,6 @@ def run_financial_backfill(db_path: str, raw_dir: Path):
         logger.info(f"Processed {stats['files_processed']} files, {stats['total_items']} items")
     finally:
         loader.close()
-
-    # Mark all as processed
-    all_zips = sorted(raw_dir.glob("*.zip"))
-    all_zips = [f for f in all_zips if "_CE_" not in f.name]
-    _save_processed_financial_files({f.name for f in all_zips})
 
     return stats
 
@@ -394,7 +352,7 @@ Examples:
     p_update.add_argument("--markets", default="kospi,kosdaq",
                           help="Comma-separated markets (default: kospi,kosdaq)")
     p_update.add_argument("--workers", type=int, default=4,
-                          help="Parallel workers for index scraping (default: 4)")
+                          help="Concurrent KRX requests (default: 4)")
     p_update.add_argument("--skip", nargs="*", default=[], choices=PIPELINES,
                           help="Pipelines to skip")
 
@@ -407,7 +365,7 @@ Examples:
     p_backfill.add_argument("--markets", default="kospi,kosdaq",
                             help="Comma-separated markets (default: kospi,kosdaq)")
     p_backfill.add_argument("--workers", type=int, default=4,
-                            help="Parallel workers for index scraping (default: 4)")
+                            help="Concurrent KRX requests (default: 4)")
     p_backfill.add_argument("--skip", nargs="*", default=[], choices=PIPELINES,
                             help="Pipelines to skip")
 
@@ -463,6 +421,13 @@ def main():
             print(f"    {k}: {v}")
     print(f"\n  Total time: {elapsed:.1f}s")
     print("=" * 60 + "\n")
+
+    failed = {name: res.get("failed_dates") or res.get("failed_files") or res.get("status")
+              for name, res in results.items()
+              if res.get("failed_dates") or res.get("failed_files") or res.get("status") == "error"}
+    if failed:
+        logger.error(f"Failed dates (re-run to retry; finished dates come from the raw cache): {failed}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

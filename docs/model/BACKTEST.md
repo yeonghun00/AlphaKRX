@@ -5,7 +5,7 @@
 ## `run_backtest.py` — Walk-Forward Backtest
 
 ```bash
-# Canonical production command
+# Example research configuration
 python3 scripts/run_backtest.py \
   --start 20100101 \
   --min-market-cap 200000000000 \
@@ -15,14 +15,14 @@ python3 scripts/run_backtest.py \
   --buy-fee 0.05 --sell-fee 0.25 \
   --slippage-pct 0.3 \
   --no-cash-out --no-cache \
-  --output run --save-picks
+  --output research_session_run --save-picks
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--model` | `lgbm` | Model backend: `lgbm`, `xgboost`, `catboost` |
 | `--start` | `20100101` | Backtest start date (YYYYMMDD) |
-| `--end` | `20260213` | Backtest end date (YYYYMMDD) |
+| `--end` | latest equity price | Backtest end date (YYYYMMDD) |
 | `--horizon` | `63` | Forward return horizon (trading days) |
 | `--top-n` | `30` | Portfolio size |
 | `--train-years` | `5` | Rolling training window (years) |
@@ -38,10 +38,10 @@ python3 scripts/run_backtest.py \
 | `--buy-rank` | `10` | Max rank to buy new stocks |
 | `--hold-rank` | `90` | Max rank to hold existing stocks |
 | `--embargo-days` | `21` (auto) | Purged embargo gap (auto-set to horizon + exec_lag at runtime, e.g., 22 for horizon=21) |
-| `--workers` | `1` | Parallel fold workers (default 1 = sequential, preserves holdings across folds; >1 = faster but resets holdings at fold boundaries) |
-| `--exec-lag` | `1` | Execution lag (0=close, 1=T+1 close) |
+| `--workers` | `1` | Parallel feature preparation workers. Portfolio folds execute chronologically. |
+| `--exec-lag` | `1` | Single-session execution lag, minimum one session |
 | `--benchmark` | `kospi200` | Benchmark: `kospi200`, `kospi`, `kosdaq`, `kosdaq150`, `universe` (equal-weight), `universe_cap` (cap-weighted, uses market_cap from df — no DB query) |
-| `--stress-mode` | off | Enable stress testing with elevated fees (buy 0.5%, sell 0.5%) |
+| `--stress-mode` | off | Enable stress testing with elevated fees (buy 1%, sell 1%) |
 | `--vol-exclude-pct` | `0.10` | Stress mode: exclude top N% most volatile names |
 | `--no-cache` | off | Skip feature cache (forces recompute) |
 | `--output` | `run` | Run output folder name under `runs/` |
@@ -52,15 +52,15 @@ python3 scripts/run_backtest.py \
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--exec-price` | `close` | Execution price: `close` or `open` |
-| `--twap-days` | `0` | TWAP execution: spread entry/exit over N days (0=off, max=horizon//3) |
-| `--stop-loss` | `0` | Intraperiod stop-loss threshold (0=off, e.g. 0.10 = cap at -10%) |
+| `--twap-days` | `0` | TWAP execution: spread entry/exit over N days (0=off, max=horizon//2) |
+| `--stop-loss` | `0` | Intraperiod stop-loss threshold (0=off, e.g. 0.10 triggers a sale after a 10% closing-price decline, at the next available execution price) |
 | `--permute-feature` | — | Shuffle features to test robustness: `--permute-feature all` or `--permute-feature roe,gpa` |
 | `--exclude-years` | — | Exclude specific years: `--exclude-years 2020,2023` |
-| `--holdout-start-year` | `0` | Freeze test folds ≥ this year as a blind holdout (0 = disabled). Use `--holdout-start-year 2024` during all dev runs; remove only once for the final honest Sharpe. |
+| `--holdout-start-year` | `0` | End the entire research input before this year. Historical periods already examined remain development data. |
 | `--min-daily-value` | `0` | Exclude stocks with daily trading value < N KRW (e.g. 10000000000 for 10B KRW) |
 | `--sector-neutral-score` | on | Enable sector-neutral ranking (default on) |
 | `--no-sector-neutral` | off | Disable sector-neutral ranking |
-| `--weighting` | `equal` | Portfolio weighting: `equal` (default), `signal` (∝ score_rank), `signal_vol` (∝ score_rank / volatility_21d). Tested: `equal` best Sharpe/Calmar; `signal` +60% total return but worse DD; `signal_vol` strictly dominated |
+| `--weighting` | `equal` | Portfolio weighting: `equal` (default), `signal` (∝ score_rank), `signal_vol` (∝ score_rank / volatility_21d). Historical comparisons predate the calendar correction. |
 | `--cash-out` / `--no-cash-out` | on | Enable/disable 20d regime cash-out rule |
 | `--turnover-test-hold-rank` | `120` | Hold-rank in turnover reduction test variant |
 | `--disable-turnover-test` | off | Disable turnover test variant |

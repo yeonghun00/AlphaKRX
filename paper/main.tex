@@ -1,0 +1,541 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,booktabs,threeparttable,setspace,hyperref}
+\usepackage[round,authoryear]{natbib}
+\onehalfspacing
+\hypersetup{colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue}
+
+\title{Do Short-Sale Bans Cause Mispricing?\\Evidence from Korea's Repeated Bans}
+\author{[Author name]\thanks{[Affiliation, email]. All code is available at [repository URL]. Code and text were
+drafted with the help of an AI assistant (Claude, Anthropic); the author checked every number against the code
+output and takes full responsibility for the content. Errors are mine.}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Between 2010 and 2025, Korea changed its short-selling rules seven times, and each switch hit a different
+group of stocks: all stocks, financial stocks only, or only stocks outside the KOSPI200 and KOSDAQ150
+indexes. I use these switches to test whether short-sale constraints make overpriced stocks stay overpriced, as
+\citet{miller1977} predicts. The bans clearly bind: short volume on banned stocks is one to two orders of magnitude
+lower than on shortable stocks in the same months. Yet I find no evidence that the bans change mispricing. In a
+stacked event study over five switches, overpriced stocks whose status changes do not move in the predicted
+direction relative to other stocks (randomization-inference $p=0.23$). In a monthly panel from 2021 to 2023, when
+index members could be shorted and other stocks could not, the return predictability of a standard mispricing score
+is no stronger for banned stocks ($t=-0.25$). Price delay and the length of the ban (17 months versus five years)
+also show no effect, and individual investors do not buy more of overpriced stocks when those stocks are banned. The tests were written down before any outcome was computed. Their power is
+limited: effects of the size found for the US Reg SHO pilot cannot be ruled out.
+\end{abstract}
+
+\noindent\textbf{Keywords:} short selling, short-sale ban, limits to arbitrage, mispricing, anomalies, Korea\\
+\textbf{JEL:} G12, G14, G18
+
+\newpage
+\section{Introduction}
+
+If pessimistic investors cannot sell short, prices reflect only the views of optimists, and stocks can stay
+overpriced \citep{miller1977}. This idea sits behind a large literature on limits to arbitrage
+\citep{shleifervishny1997}. Anomaly returns come mostly from the short leg, the overpriced stocks
+\citep{stambaugh2012}, and anomalies are stronger where arbitrage is harder \citep{stambaugh2015}. The cleanest causal
+evidence comes from the US Reg SHO pilot, which relaxed short-sale price tests for a random third of stocks:
+\citet{chu2020} find that anomaly long-short returns fell by about 72 basis points a month in pilot stocks, all from
+the short leg.
+
+That evidence rests on one experiment that switched in one direction. Reg SHO has been reused in so many papers that
+its results now face a multiple-testing problem \citep{heath2023}. A fresh setting, and especially one where the
+constraint is switched on and off more than once, would help.
+
+Korea offers such a setting. Its Financial Services Commission (FSC) banned short selling of financial stocks from
+2008 to 2013, banned all stocks for three months in 2011, banned all stocks again from March 2020, re-allowed only
+KOSPI200 and KOSDAQ150 members from May 2021, banned all stocks again in November 2023, and lifted the ban fully on
+31 March 2025. Each switch changed the status of a different group of stocks, and each had a different backdrop: the
+euro crisis, the COVID crash, political pressure ahead of an election. A real effect of short-sale constraints should show up with the same sign
+at every switch, while most confounders should not.
+
+I test five pre-specified hypotheses. H1: at each switch, overpriced stocks whose status changes move in the Miller
+direction relative to other stocks. H2: while some stocks are banned and others are not, the mispricing score
+predicts returns more strongly for banned stocks. H3: at the 2025 lift, stocks banned for five years fall more than
+stocks banned for 17 months. H4: banned stocks absorb market news more slowly. H5: individual investors tilt their
+buying toward overpriced stocks when those stocks are banned.
+
+The bans clearly bind. Short volume falls from 0.4--5.8\% of trading volume on shortable stock-days to 0.01--0.09\%
+on banned stock-days, where only exempt market makers can short. The sharpest contrast is between 2021 and 2023:
+index members, which could be shorted, had short volume of 5.8\% of volume, while non-members in the same months had
+0.014\%.
+
+The mispricing measure also works. A price-based composite in the style of \citet{stambaugh2015} earns a decile
+long-short return of 1.57\% a month ($t=5.46$) over 2010--2026, and 79\% of that comes from the short leg.
+
+Despite a strong first stage and a working measure, none of the hypotheses is supported. The pooled event-study
+coefficient has the predicted sign but is small next to its placebo distribution (randomization-inference
+$p=0.23$). The panel coefficient for H2 is $-0.0022$ with a standard error of $0.0089$. The ban-length test and both
+price-delay tests are insignificant, and one delay estimate has the wrong sign. Individual investors' order imbalance in banned overpriced stocks moves the
+wrong way ($t=-1.86$). Robustness checks
+(other event windows, market-adjusted returns, size cuts, each market separately, a fundamental mispricing score)
+give the same answer; only a value-weighted panel comes close to significance ($t=-1.69$).
+
+Two patterns are worth noting but were not predicted, so I treat them as exploratory. First, both ban onsets moved
+in the Miller direction ($t=1.98$ in 2011, $t=1.37$ in 2023), while none of the three lifts did. Second, at the
+2020 ban the overpriced stocks did much worse than on placebo dates, the opposite of the prediction, which fits the
+COVID crash better than any short-sale story.
+
+The result is a null, and I report it as one. Power is the main caveat. The minimum detectable effect for H2 is about
+2.2 percentage points per unit of the mispricing rank per month, while an effect the size of \citet{chu2020}'s
+would be about 0.8 points. So the data rule out large effects, such as short-sale bans doubling anomaly returns,
+but cannot rule out effects of the size found in the US.
+
+This paper adds to work on short-sale bans around the world. \citet{beber2013} study bans in 30 countries during the
+2008 crisis and find they hurt liquidity and slowed price discovery without supporting prices.
+\citet{boehmer2013} reach similar conclusions for the 2008 US ban of financial stocks. \citet{chang2007} use the
+Hong Kong list of shortable stocks and find that allowing short sales lowers prices. Studies of Korea look at single
+events or single outcomes: market quality around the 2008 ban \citep{eom2021,kim2016}, price delay around the 2021
+partial lift \citep{kimkim2024}, and volatility around the 2023 ban and 2025 lift \citep{apep2026}. To my knowledge,
+this is the first paper to test anomaly returns across all of Korea's switches in both directions, with the tests
+fixed in advance.
+
+\section{The bans}
+
+Table~\ref{tab:events} lists the switches. Three features matter for the design.
+
+First, the treated group differs across switches. In 2011 the treated stocks are non-financials, because financial
+stocks had been banned since October 2008 and stayed banned. In 2013 the treated stocks are financials. From May 2021
+to November 2023, only stocks that were KOSPI200 or KOSDAQ150 members on a given day could be shorted, so index
+membership, which is decided mainly by size, decided who could short. Index rebalancing changed the status of
+individual stocks inside this period.
+
+Second, the switches go both ways. Three are bans and four are lifts.
+
+Third, market makers were exempt throughout, so short volume never falls to exactly zero. I use short volume to
+measure how strongly each ban bound, not as a yes-or-no check.
+
+\begin{table}[t]
+\centering
+\caption{Korea's short-sale switches, 2010--2025}\label{tab:events}
+\small
+\begin{tabular}{clllll}
+\toprule
+\# & Effective & Announced & Change & Treated (status changes) & Control (unchanged) \\
+\midrule
+1 & 2011-08-10 & 2011-08-09 & Ban & Non-financials & Financials (banned since 2008) \\
+2 & 2011-11-10 & 2011-11-08 & Lift & Non-financials & Financials (still banned) \\
+3 & 2013-11-14 & 2013-11-13 & Lift & Financials & Non-financials \\
+4 & 2020-03-16 & 2020-03-13 & Ban & All stocks & None \\
+5 & 2021-05-03 & 2021-02-03 & Lift & KOSPI200/KOSDAQ150 members & Non-members \\
+6 & 2023-11-06 & 2023-11-05 & Ban & KOSPI200/KOSDAQ150 members & Non-members \\
+7 & 2025-03-31 & 2024-06-13 & Lift & All (17-month vs 5-year ban) & -- \\
+\bottomrule
+\end{tabular}
+\begin{minipage}{\linewidth}\footnotesize\vspace{4pt}
+Source: FSC announcements. Financial stocks are members of the KRX financial-sector indexes (KOSPI 1021, KOSDAQ
+2031) plus 18 hand-checked financial stocks delisted before 2014. For event 7, the announcement date is the FSC
+decision of 13 June 2024 to extend the ban to 30 March 2025.
+\end{minipage}
+\end{table}
+
+\section{Data and measures}
+
+\subsection{Sample}
+
+The data cover every common stock listed on KOSPI or KOSDAQ from January 2010 to November 2026, including stocks
+that later delisted. Daily prices come from the KRX Open API; delisting dates and exit values from KIND; short
+volume, index membership and trading by investor type from the KRX data portal; financial statements, filing dates
+and cash dividends from OpenDART. I exclude preferred shares, SPACs, REITs, infrastructure funds and foreign
+listings, stock-months with fewer than ten trading days, and stock-months below the 10th percentile of market
+capitalisation.
+
+Returns include cash dividends. KRX reference prices are not adjusted for cash dividends, so I add the dividend
+per share, taken from the company's DART dividend decision, divided by the previous close, on the ex-date. As a
+check, the market-adjusted price return on ex-dates falls by 0.61 won per won of dividend, the usual tax-driven
+drop. Delisted stocks earn their exit value on their last trading day.
+
+\subsection{Mispricing score}
+
+The main mispricing score (MISP) is a price-based composite, available for every event. At the end of each month I
+rank stocks on four signals: past 11-month return skipping the latest month (low means overpriced;
+\citealp{jegadeesh1993}), last month's return \citep{jegadeesh1990}, last month's maximum daily return
+\citep{bali2011}, and idiosyncratic volatility \citep{ang2006} (high means overpriced for the last three). MISP is
+the average of the percentile ranks, re-ranked to $[0,1]$, so 1 is the most overpriced stock.
+
+A second score built from financial statements (asset growth, accruals, return on assets, gross profitability and
+net share issuance), in the spirit of \citet{stambaugh2012}, is used as a robustness check from April 2016, when
+statements first become available in my data. Each statement enters at its legal filing deadline.
+
+Table~\ref{tab:deciles} shows that MISP sorts returns. The least overpriced decile earns 1.07\% the next month and
+the most overpriced decile earns $-0.51\%$. The 1.57\% spread is highly significant, and most of it comes from the
+short leg, as in \citet{stambaugh2012}.
+
+\begin{table}[t]
+\centering
+\caption{Next-month returns by MISP decile, 2010--2026}\label{tab:deciles}
+\begin{tabular}{lcc}
+\toprule
+Portfolio & Mean return (\%/month) & $t$ \\
+\midrule
+Decile 1 (least overpriced) & 1.07 & 2.96 \\
+Decile 5 & 0.92 & 2.11 \\
+Decile 10 (most overpriced) & $-0.51$ & $-1.08$ \\
+All stocks & 0.73 & 1.79 \\
+\midrule
+Long-short (1 minus 10) & 1.57 & 5.46 \\
+Long leg (1 minus all) & 0.34 & 2.76 \\
+Short leg (all minus 10) & 1.24 & 6.00 \\
+\bottomrule
+\end{tabular}
+\begin{minipage}{0.8\linewidth}\footnotesize\vspace{4pt}
+Equal-weighted portfolios formed each month on MISP; 203 months, 363,342 stock-months, 3,073 stocks.
+\end{minipage}
+\end{table}
+
+\subsection{Other outcomes}
+
+Price delay is the \citet{hou2005} measure D1, one minus the ratio of the $R^2$ of a regression of daily returns on
+the market return to the $R^2$ when four lags of the market return are added, computed each stock-month. Order
+imbalance for investor type $k$ is $(\text{buy value} - \text{sell value})/(\text{buy value} + \text{sell value})$
+per stock-month.
+
+\subsection{First stage}
+
+Table~\ref{tab:first} shows short volume as a share of trading volume by regime. Every switch moves short selling by
+one to two orders of magnitude. Within the 2021--2023 regime, members and non-members trade side by side in the same
+months, yet short volume differs by a factor of about 400.
+
+\begin{table}[t]
+\centering
+\caption{First stage: short volume by regime}\label{tab:first}
+\small
+\begin{tabular}{llrrr}
+\toprule
+Regime & Status & Stock-days & Stocks & Short volume (\% of volume) \\
+\midrule
+2010-01 to 2011-08: financials banned & shortable & 747,686 & 2,034 & 0.400 \\
+ & banned & 36,134 & 96 & 0.028 \\
+2011-08 to 2011-11: all banned & banned & 121,815 & 1,982 & 0.014 \\
+2011-11 to 2013-11: financials banned & shortable & 927,809 & 1,970 & 0.581 \\
+ & banned & 41,461 & 90 & 0.057 \\
+2013-11 to 2020-03: all shortable & shortable & 3,248,507 & 2,570 & 1.437 \\
+2020-03 to 2021-04: all banned & banned & 661,381 & 2,459 & 0.017 \\
+2021-05 to 2023-11: members only & shortable & 216,686 & 452 & 5.826 \\
+ & banned & 1,344,531 & 2,489 & 0.014 \\
+2023-11 to 2025-03: all banned & banned & 914,950 & 2,835 & 0.092 \\
+2025-03 to 2026-12: all shortable & shortable & 1,139,729 & 2,924 & 1.903 \\
+\bottomrule
+\end{tabular}
+\begin{minipage}{\linewidth}\footnotesize\vspace{4pt}
+All listed stocks in the KRX price data, before sample filters. Banned short volume is from exempt market makers.
+\end{minipage}
+\end{table}
+
+\section{Empirical design}
+
+\subsection{Analysis plan}
+
+The hypotheses, variables, samples and tests were written down in a plan before any outcome was split by ban
+status. The plan is in the repository (\texttt{docs/OSF\_PREREGISTRATION.md}). It was not registered with a third
+party, so readers have to take its timing on trust; I list every departure from it in Appendix~\ref{app:dev}. Before
+writing the plan I had used the same price data to build a stock-ranking model, but that work never split returns
+by short-sale status. The only ban-related number computed before the plan was the first stage in
+Table~\ref{tab:first}.
+
+\subsection{H1: switch events}
+
+For each event $e\in\{1,2,3,5,6\}$ and stock $i$, I estimate
+\begin{equation}
+\text{CAR}_{ie} = a_e + b_e\,\text{MISP}_{ie} + c_e\,\text{Treated}_{ie}
+ + \beta\,(\text{Treated}_{ie}\times\text{MISP}_{ie}\times\text{Dir}_e) + \text{controls}_e + \varepsilon_{ie},
+\end{equation}
+where CAR is the cumulative total return over trading days $[0,+20]$ from the effective date, MISP is measured on
+the last trading day before the announcement, and $\text{Dir}_e$ is $+1$ for a ban and $-1$ for a lift. The
+controls are log market capitalisation and its interactions with Treated and MISP, all specific to each event. The
+prediction is $\beta>0$: when a ban starts, overpriced treated stocks rise relative to the others; when it lifts,
+they fall.
+
+Event-day returns are correlated across stocks, so the main inference is randomization inference. I rerun the same
+regression on 1,000 sets of placebo dates drawn from fully shortable periods (November 2013 to March 2020 and April
+2025 on), keeping each event's groups, gap between announcement and effective date, and direction. The $p$-value is
+the share of placebo coefficients at or above the actual one.
+
+Event 4 treated every stock, so it has no control group. For it I compare the MISP slope of CAR with the same slope
+on placebo dates.
+
+\subsection{H2 and H4: monthly panel}
+
+H2 compares banned and shortable stocks in months when both exist, against the same groups in months when all
+stocks could be shorted:
+\begin{equation}
+r_{i,m+1} = \alpha_i + \alpha_m + \lambda_m\,\text{MISP}_{im} + \kappa\,(\text{Group}_{im}\times\text{MISP}_{im})
+ + \beta\,(\text{Banned}_{im}\times\text{MISP}_{im}) + \gamma\,\text{Banned}_{im} + \text{controls} + \varepsilon_{im}.
+\end{equation}
+The month-specific slope $\lambda_m$ absorbs market-wide swings in anomaly strength, so $\beta$ comes only from
+months in which one group was banned and the other was not. Controls are log market capitalisation, its interaction
+with MISP, and size-decile by MISP interactions. Standard errors are clustered by stock and by month
+\citep{cameron2011}. The prediction is $\beta<0$: overpriced banned stocks earn lower future returns than overpriced
+shortable stocks.
+
+Sample (a), the primary one, compares index members with non-members from May 2014 to October 2026; its partial-ban
+months are May 2021 to October 2023. Sample (b) compares financials with non-financials from 2010 to February 2020;
+its partial-ban months are 2010 to October 2013, outside the 2011 full ban.
+
+H4 uses the same panel with next-month price delay as the outcome and $\text{Banned}$ in place of
+$\text{Banned}\times\text{MISP}$. The prediction is a positive coefficient.
+
+\subsection{H3: length of the ban}
+
+At the 2025 lift, all stocks became shortable, but members had been banned for 17 months and non-members for five
+years. I regress CAR$[0,+20]$ on MISP, a non-member dummy, their interaction and size controls. The prediction is a
+negative interaction: overpriced non-members fall more. Inference is by randomization over placebo dates. A second
+version keeps only stocks ranked near the index cut-off.
+
+\subsection{H5: who pays}
+
+H5 uses the H2(a) panel with individual investors' order imbalance in month $m$ as the outcome. The prediction is
+$\beta>0$: individuals buy more of the overpriced stocks when those stocks cannot be shorted. Foreign and
+institutional imbalances are reported as exploratory.
+
+\subsection{Multiple testing}
+
+H1 and H2(a) form the primary family; H2(b), H3, H4 and H5 the secondary family. I apply a Holm correction
+\citep{holm1979} within each family, with one-sided $p$-values in the predicted direction.
+
+\section{Results}
+
+\subsection{Primary tests}
+
+Table~\ref{tab:primary} reports the primary tests. The pooled event-study coefficient is $+0.026$, in the predicted
+direction: moving from the least to the most overpriced treated stock adds 2.6 percentage points to the 20-day return
+in the Miller direction, relative to controls. But placebo dates produce coefficients this large 23\% of the time.
+The H2(a) coefficient is $-0.0022$ with a standard error of $0.0089$. Neither survives the Holm correction.
+
+\begin{table}[t]
+\centering
+\caption{Primary tests}\label{tab:primary}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+Test & Estimate & SE & $t$ & One-sided $p$ & Holm $p$ & $N$ \\
+\midrule
+H1 pooled, CAR$[0,+20]$ ($>0$) & 0.0263 & 0.0270 & 0.98 & 0.231 (RI) & 0.462 & 8,547 \\
+H2(a) Banned$\times$MISP ($<0$) & $-0.0022$ & 0.0089 & $-0.25$ & 0.401 & 0.462 & 281,149 \\
+\bottomrule
+\end{tabular}
+\begin{minipage}{\linewidth}\footnotesize\vspace{4pt}
+RI: randomization inference over 1,000 placebo dates; the stock-clustered $p$ for H1 is 0.165. H2(a): 150 months,
+30 with a partial ban, 2,824 stocks. Predicted signs in parentheses.
+\end{minipage}
+\end{table}
+
+Table~\ref{tab:events_h1} shows each event. Two of five have the predicted sign, and they are the two ban onsets. All
+three lifts go the other way, the 2013 lift for financials nearly significantly so ($t=-1.95$). Because the plan
+predicted the same sign at every switch, this split is not support for H1, and I return to it in
+Section~\ref{sec:discussion}. Two events have small groups: only 65 control stocks in 2011-08 and 53 treated stocks
+in 2013-11.
+
+\begin{table}[t]
+\centering
+\caption{H1 by event (direction-adjusted; $>0$ is the Miller direction)}\label{tab:events_h1}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Event & Estimate & SE & $t$ & Stocks & Treated \\
+\midrule
+1. 2011-08 ban, all stocks & 0.1988 & 0.1003 & 1.98 & 1,539 & 1,474 \\
+2. 2011-11 lift, non-financials & $-0.0475$ & 0.0592 & $-0.80$ & 1,534 & 1,472 \\
+3. 2013-11 lift, financials & $-0.0686$ & 0.0352 & $-1.95$ & 1,522 & 53 \\
+5. 2021-05 lift, index members & $-0.0075$ & 0.0441 & $-0.17$ & 1,881 & 346 \\
+6. 2023-11 ban, index members & 0.0678 & 0.0495 & 1.37 & 2,071 & 347 \\
+\bottomrule
+\end{tabular}
+\begin{minipage}{\linewidth}\footnotesize\vspace{4pt}
+Standard errors clustered by stock.
+\end{minipage}
+\end{table}
+
+\subsection{Secondary tests}
+
+Table~\ref{tab:secondary} reports the secondary family. In the 2010--2013 financials panel, H2(b) is $-0.0068$
+($t=-0.39$). At the 2025 lift, overpriced non-members did not fall more than overpriced members ($+0.0118$,
+randomization $p=0.59$); near the index cut-off the estimate is $-0.0048$ (SE 0.0504, 193 stocks). Banned index
+non-members show slightly more price delay than members ($t=0.52$), while banned financials show \emph{less} delay
+than non-financials ($t=-1.97$), the opposite of the prediction. For H5, individuals' order imbalance in banned
+overpriced stocks is \emph{lower}, not higher ($-0.0173$, $t=-1.86$), again the opposite of the prediction. As an
+exploratory result from the same regression, foreign investors' imbalance is higher ($+0.0358$, $t=2.20$) and
+institutions' shows no difference ($t=0.50$). Nothing survives the Holm correction.
+
+\begin{table}[t]
+\centering
+\caption{Secondary tests}\label{tab:secondary}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+Test & Estimate & SE & $t$ & One-sided $p$ & Holm $p$ & $N$ \\
+\midrule
+H2(b) Banned$\times$MISP, financials ($<0$) & $-0.0068$ & 0.0173 & $-0.39$ & 0.347 & 1.000 & 198,212 \\
+H3 Non-member$\times$MISP, 2025 lift ($<0$) & 0.0118 & 0.0467 & 0.25 & 0.591 (RI) & 1.000 & 2,091 \\
+H4(a) Banned on delay, members ($>0$) & 0.0066 & 0.0127 & 0.52 & 0.301 & 1.000 & 279,946 \\
+H4(b) Banned on delay, financials ($>0$) & $-0.0366$ & 0.0186 & $-1.97$ & 0.975 & 1.000 & 197,138 \\
+H5 Banned$\times$MISP, individual imbalance ($>0$) & $-0.0173$ & 0.0093 & $-1.86$ & 0.968 & 1.000 & 274,620 \\
+\bottomrule
+\end{tabular}
+\begin{minipage}{\linewidth}\footnotesize\vspace{4pt}
+H2(b): 122 months, 43 with a partial ban, 2,436 stocks. Predicted signs in parentheses.
+\end{minipage}
+\end{table}
+
+\subsection{The 2020 ban}
+
+Event 4 banned every stock at the bottom of the COVID crash. The MISP slope of the 20-day return was $-0.68$ (SE
+0.31), against a placebo mean of $-0.02$ and standard deviation of $0.43$. Overpriced stocks did worse, not better,
+than usual after the ban (randomization $p=0.93$ for the predicted direction). Without a control group this event
+cannot separate the ban from the crash, which is why it is not part of the pooled test.
+
+\subsection{Robustness}
+
+Table~\ref{tab:robust} reports the pre-specified checks. H2(a) stays close to zero with a stricter size cut,
+without financial stocks, in each market separately, with the fundamental mispricing score, with winsorised
+returns, with a book-to-market control, with size and book-to-market adjusted returns, and in the 2SLS version
+($t$ between $-0.63$ and $0.72$). The exception is the value-weighted regression, which has the predicted sign and
+is larger ($-0.0256$, $t=-1.69$); it is one of ten checks and not significant, but it suggests that any effect sits
+in larger stocks. H1 stays insignificant over a 10-day or 60-day window, with market-adjusted returns, over the
+window between announcement and effective date, and value-weighted (randomization $p$ between 0.16 and 0.45). Near
+the index cut-off, the 2021 lift again shows nothing ($t=-0.35$), while the 2023 ban moves in the Miller direction
+($+0.147$, $t=2.05$, 194 stocks), in line with the onset pattern discussed in Section~\ref{sec:discussion}.
+
+In the 2SLS version, the treatment is the stock's short volume as a percentage of trading volume in month $m$,
+instrumented by Banned; the prediction flips sign ($>0$), because more short selling should weaken the anomaly. Book
+equity is total equity from the latest DART statement available at the filing deadline.
+
+\begin{table}[t]
+\centering
+\caption{Robustness}\label{tab:robust}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+H2(a) variant & Estimate & SE & $t$ & $N$ \\
+\midrule
+Size cut at 20th percentile & $-0.0054$ & 0.0086 & $-0.63$ & 224,872 \\
+Excluding financials & $-0.0026$ & 0.0089 & $-0.29$ & 273,213 \\
+KOSPI only & 0.0017 & 0.0114 & 0.15 & 109,703 \\
+KOSDAQ only & $-0.0001$ & 0.0127 & $-0.01$ & 171,446 \\
+Fundamental MISP (2016-04 on) & 0.0075 & 0.0105 & 0.72 & 232,140 \\
+Value-weighted & $-0.0256$ & 0.0152 & $-1.69$ & 281,149 \\
+Winsorised returns (0.1\%, 99.9\%) & $-0.0008$ & 0.0082 & $-0.10$ & 281,149 \\
+Log book-to-market control (2016-04 on) & 0.0000 & 0.0092 & 0.00 & 235,468 \\
+Size and book-to-market adjusted returns (2016-04 on) & $-0.0004$ & 0.0082 & $-0.04$ & 235,468 \\
+2SLS: short volume share, instrument Banned ($>0$) & 0.0005 & 0.0024 & 0.22 & 281,149 \\
+\midrule
+H1 variant (200 placebo draws) & Estimate & SE & RI $p$ & \\
+\midrule
+Window $[0,+10]$ & 0.0269 & 0.0177 & 0.159 & \\
+Window $[0,+60]$ & 0.0168 & 0.0498 & 0.453 & \\
+Market-adjusted $[0,+20]$ & 0.0263 & 0.0270 & 0.229 & \\
+Announcement window & 0.0045 & 0.0328 & 0.279 & \\
+Value-weighted $[0,+20]$ & 0.0399 & 0.0314 & 0.214 & \\
+\midrule
+Near the index cut-off & Estimate & SE & $t$ & Stocks \\
+\midrule
+5. 2021-05 lift, index members & $-0.0285$ & 0.0808 & $-0.35$ & 187 \\
+6. 2023-11 ban, index members & 0.1471 & 0.0716 & 2.05 & 194 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion}\label{sec:discussion}
+
+\paragraph{Power.} The H2(a) standard error is 0.0089. A one-sided test at 5\% with 80\% power detects an effect of
+about $2.5\times0.0089\approx0.022$, or 2.2 percentage points a month per unit of the MISP rank. The baseline MISP
+slope is about $-1.7$ points (the 1.57\% decile spread over 0.9 rank units), so the test can detect a ban that
+roughly doubles the anomaly. An effect the size of \citet{chu2020}'s 72 basis points on the long-short spread would
+be about 0.8 points here, well below what the test can see. The null is therefore informative about large effects
+and silent about effects of the size seen in the US. The H2(a) confidence interval, $[-0.020, +0.015]$, contains
+both zero and a US-sized effect.
+
+\paragraph{Why so little?} Several explanations fit the data, and the tests here cannot tell them apart. Shorting in
+Korea was small even when allowed (1.4--1.9\% of volume in fully shortable years), and it was concentrated in large
+stocks. From June 2014 to March 2020, when every stock could be shorted, short volume was 5.7\% of volume for
+stocks that were index members but only 0.85\% for non-members. So the 2021--2023 ban took away much less shorting
+from non-members, the banned group in H2(a), than the first stage in Table~\ref{tab:first} suggests. And the
+mispricing score is built from prices, so part of what it captures may be risk or liquidity rather than
+overpricing.
+
+\paragraph{Onsets versus lifts.} Both ban onsets moved in the predicted direction and all three lifts did not. This
+was not predicted, it rests on five events, and the pooled test is insignificant, so I do not claim it as a
+finding. One reading is that lifts are expected: the 2021 lift was announced three months ahead, and the 2025 lift
+nine months ahead, so prices could adjust before the effective date. The announcement-window results do not show
+such an adjustment clearly. A test built for this question, with new data, would be needed.
+
+\section{Conclusion}
+
+Korea's repeated short-sale bans bound tightly and switched in both directions, which makes them a strong setting
+for testing whether short-sale constraints cause overpricing. Across pre-specified tests, I find no evidence that
+they did: overpriced stocks did not move as predicted when bans started or ended, anomaly returns were no stronger
+for banned stocks, and price efficiency did not clearly worsen. Nor did individual investors buy more of the overpriced stocks that
+could not be shorted. The tests can rule out very large
+effects but not effects of the size found in the US. For policy, the evidence does not show that the bans moved the
+prices of overpriced stocks much, but it cannot rule out a modest effect.
+
+\appendix
+\section{Departures from the analysis plan}\label{app:dev}
+
+\begin{enumerate}
+\item The plan was not registered with OSF or another third party before the analysis. It is dated 6 December 2026
+in the repository, the same day the outcomes were computed.
+\item The fundamental mispricing score starts in April 2016, not 2015, because DART bulk financial statements start
+with fiscal 2015 annual reports.
+\item The fuzzy regression discontinuity at the index cut-off was replaced by a simpler sample of stocks ranked near
+the cut-off (KOSPI 150--250, KOSDAQ 100--200 by market capitalisation). This is not a formal regression
+discontinuity: KRX selects index members by a rule that also uses sector and trading value, which I do not rebuild.
+\item The \citet{dechaisemartin2020} estimator was not run. The H2 design compares groups within the same month
+(month-specific MISP slopes), which removes the comparison of early- and late-treated groups that the estimator
+is built to fix, but heterogeneous effects across the 2021--2023 months are not separately estimated.
+\item The plan's H2(a) sample ends in October 2026, the last month with a full next-month return.
+\end{enumerate}
+
+\begin{thebibliography}{99}
+\bibitem[Ang et al.(2006)]{ang2006} Ang, A., Hodrick, R.~J., Xing, Y., Zhang, X., 2006. The cross-section of
+volatility and expected returns. \emph{Journal of Finance} 61, 259--299.
+\bibitem[APEP(2026)]{apep2026} Autonomous Policy Evaluation Project, 2026. The price of silence: Short-selling
+bans, overpricing, [rest of title]. AI-generated preprint, not peer reviewed.
+\url{https://ape.socialcatalystlab.org/papers/apep_1245/v1/paper.pdf}.
+\bibitem[Bali et al.(2011)]{bali2011} Bali, T.~G., Cakici, N., Whitelaw, R.~F., 2011. Maxing out: Stocks as
+lotteries and the cross-section of expected returns. \emph{Journal of Financial Economics} 99, 427--446.
+\bibitem[Beber and Pagano(2013)]{beber2013} Beber, A., Pagano, M., 2013. Short-selling bans around the world:
+Evidence from the 2007--09 crisis. \emph{Journal of Finance} 68, 343--381.
+\bibitem[Boehmer et al.(2013)]{boehmer2013} Boehmer, E., Jones, C.~M., Zhang, X., 2013. Shackling short sellers:
+The 2008 shorting ban. \emph{Review of Financial Studies} 26, 1363--1400.
+\bibitem[Cameron et al.(2011)]{cameron2011} Cameron, A.~C., Gelbach, J.~B., Miller, D.~L., 2011. Robust inference
+with multiway clustering. \emph{Journal of Business \& Economic Statistics} 29, 238--249.
+\bibitem[Chang et al.(2007)]{chang2007} Chang, E.~C., Cheng, J.~W., Yu, Y., 2007. Short-sales constraints and
+price discovery: Evidence from the Hong Kong market. \emph{Journal of Finance} 62, 2097--2121.
+\bibitem[Chu et al.(2020)]{chu2020} Chu, Y., Hirshleifer, D., Ma, L., 2020. The causal effect of limits to
+arbitrage on asset pricing anomalies. \emph{Journal of Finance} 75, 2631--2672.
+\bibitem[de Chaisemartin and D'Haultf{\oe}uille(2020)]{dechaisemartin2020} de Chaisemartin, C.,
+D'Haultf{\oe}uille, X., 2020. Two-way fixed effects estimators with heterogeneous treatment effects.
+\emph{American Economic Review} 110, 2964--2996.
+\bibitem[Eom et al.(2021)]{eom2021} Eom, [initials], Hahn, [initials], Sohn, [initials], 2021. Short sales
+restrictions and market quality: Evidence from Korea. \emph{Journal of Behavioral and Experimental Finance} 30,
+100504.
+\bibitem[Heath et al.(2023)]{heath2023} Heath, D., Ringgenberg, M.~C., Samadi, M., Werner, I.~M., 2023. Reusing
+natural experiments. \emph{Journal of Finance} 78, 2329--2364.
+\bibitem[Holm(1979)]{holm1979} Holm, S., 1979. A simple sequentially rejective multiple test procedure.
+\emph{Scandinavian Journal of Statistics} 6, 65--70.
+\bibitem[Hou and Moskowitz(2005)]{hou2005} Hou, K., Moskowitz, T.~J., 2005. Market frictions, price delay, and
+the cross-section of expected returns. \emph{Review of Financial Studies} 18, 981--1020.
+\bibitem[Jegadeesh(1990)]{jegadeesh1990} Jegadeesh, N., 1990. Evidence of predictable behavior of security
+returns. \emph{Journal of Finance} 45, 881--898.
+\bibitem[Jegadeesh and Titman(1993)]{jegadeesh1993} Jegadeesh, N., Titman, S., 1993. Returns to buying winners
+and selling losers: Implications for stock market efficiency. \emph{Journal of Finance} 48, 65--91.
+\bibitem[Kim and Kim(2024)]{kimkim2024} Kim, H., Kim, H.~J., 2024. Analysis of short-selling effects
+using KOSPI200 and KOSDAQ150 indexing. \emph{Korean Journal of Financial Studies} 53, 393--420.
+\bibitem[Kim et al.(2016)]{kim2016} Kim, J., Kim, J.-S., Yoo, S.~S., 2016. Regulatory overkill?
+Short-sales ban in Korea. \emph{International Journal of Managerial Finance} 12, 673--699.
+\bibitem[Miller(1977)]{miller1977} Miller, E.~M., 1977. Risk, uncertainty, and divergence of opinion.
+\emph{Journal of Finance} 32, 1151--1168.
+\bibitem[Shleifer and Vishny(1997)]{shleifervishny1997} Shleifer, A., Vishny, R.~W., 1997. The limits of
+arbitrage. \emph{Journal of Finance} 52, 35--55.
+\bibitem[Stambaugh et al.(2012)]{stambaugh2012} Stambaugh, R.~F., Yu, J., Yuan, Y., 2012. The short of it:
+Investor sentiment and anomalies. \emph{Journal of Financial Economics} 104, 288--302.
+\bibitem[Stambaugh et al.(2015)]{stambaugh2015} Stambaugh, R.~F., Yu, J., Yuan, Y., 2015. Arbitrage asymmetry and
+the idiosyncratic volatility puzzle. \emph{Journal of Finance} 70, 1903--1948.
+\end{thebibliography}
+
+\end{document}

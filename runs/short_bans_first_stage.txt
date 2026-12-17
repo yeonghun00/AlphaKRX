@@ -1,0 +1,13 @@
+                                          first      last  stock_days  stocks  short_share_pct
+regime                      shortable                                                         
+20100101 financials banned  True       20100104  20110809      747686    2034            0.400
+                            False      20100104  20110809       36134      96            0.028
+20110810 all banned         False      20110810  20111109      121815    1982            0.014
+20111110 financials banned  True       20111110  20131113      927809    1970            0.581
+                            False      20111110  20131113       41461      90            0.057
+20131114 all shortable      True       20131114  20200313     3248507    2570            1.437
+20200316 all banned         False      20200316  20210430      661381    2459            0.017
+20210503 index members only False      20210503  20231103     1344531    2489            0.014
+                            True       20210503  20231103      216686     452            5.826
+20231106 all banned         False      20231106  20250328      914950    2835            0.092
+20250331 all shortable      True       20250331  20261204     1139729    2924            1.903

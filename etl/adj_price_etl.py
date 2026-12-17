@@ -1,13 +1,14 @@
 """
 Adjusted Price ETL (수정주가 복원)
 ===================================
-Computes backward-chained adjusted prices from the ``change_rate`` column
-already stored in ``daily_prices``.
+Computes backward-chained adjusted prices from KRX's integer ``change`` (대비)
+in ``daily_prices``: base = close - change is the exchange's 기준가, so each
+daily return is exact. The rounded ``change_rate`` is used only when base is unusable.
 
 Dividends are EXCLUDED (ignored for now).  Only capital-structure events
 (splits, mergers, rights issues, face-value changes) are captured through the
-KRX-reported 등락률 (change_rate), because KRX computes change_rate on raw
-unadjusted prices — so a 50:1 split shows up as ~−98 % on the ex-date.
+KRX-reported 등락률 (change_rate), to the extent that the KRX reference return accounts for the event.
+Validate corporate actions against an independent source.
 
 Algorithm
 ---------
@@ -83,7 +84,7 @@ WRITE_BATCH = 500_000   # rows per executemany call
 _COLS = [
     "stock_code", "date",
     "closing_price", "opening_price", "high_price", "low_price",
-    "change_rate",
+    "change", "change_rate",
 ]
 _DTYPES = {
     "stock_code":    str,
@@ -92,9 +93,10 @@ _DTYPES = {
     "opening_price": "float64",
     "high_price":    "float64",
     "low_price":     "float64",
+    "change":        "float64",
     "change_rate":   "float64",
 }
-# COALESCE so NULL change_rate (first trading day of each stock) → 0.0 in SQL.
+# Preserve missing returns for validation before chaining.
 #
 # ⚠️  NO ORDER BY here.
 # daily_prices is a regular ROWID table; (stock_code, date) is a *secondary*
@@ -105,7 +107,7 @@ _DTYPES = {
 _SQL = (
     "SELECT stock_code, date, "
     "closing_price, opening_price, high_price, low_price, "
-    "COALESCE(change_rate, 0.0) "
+    "change, change_rate "
     "FROM daily_prices"
 )
 
@@ -194,7 +196,7 @@ def _load_via_pandas(db_path: str) -> pd.DataFrame:
     Fallback when sqlite3 CLI is absent.
     PRAGMAs speed up SQLite I/O on macOS (mmap, page cache).
     """
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=300)
     for pragma in [
         "PRAGMA mmap_size=4294967296",   # 4 GB memory-mapped I/O
         "PRAGMA cache_size=-524288",      # 512 MB page cache
@@ -205,7 +207,7 @@ def _load_via_pandas(db_path: str) -> pd.DataFrame:
         return pd.read_sql_query(
             "SELECT stock_code, date, "
             "closing_price, opening_price, high_price, low_price, "
-            "COALESCE(change_rate, 0.0) AS change_rate "
+            "change, change_rate "
             "FROM daily_prices",   # no ORDER BY — sort in pandas instead
             conn,
             dtype=_DTYPES,
@@ -264,8 +266,19 @@ def compute_adj_prices(df: pd.DataFrame) -> pd.DataFrame:
     # 1. Sort ascending — cumsum must go oldest → newest within each stock.
     df = df.sort_values(["stock_code", "date"], kind="mergesort").reset_index(drop=True)
 
-    # 2. Sanitise change_rate: NULL → 0, clip error values.
-    cr = df["change_rate"].fillna(0.0).clip(-99.9, 10_000.0)
+    # The initial quote has no preceding interval. A later unknown return would
+    # corrupt every holding period crossing it if silently replaced by zero.
+    first = ~df.stock_code.duplicated()
+    # Exact return from KRX's integer 대비: base (기준가) = close - change, already adjusted by the
+    # exchange for splits, bonus and rights issues. 등락률 is rounded to 0.01%, so it is only the fallback.
+    close = df.closing_price.astype(np.float64)
+    base = close - pd.to_numeric(df.get("change"), errors="coerce")
+    exact = (close / base - 1) * 100
+    cr = exact.where(base.gt(0) & close.gt(0), pd.to_numeric(df.change_rate, errors="coerce")).mask(first, 0.0)
+    invalid = ~np.isfinite(cr) | cr.le(-100)
+    if invalid.any():
+        bad = df.loc[invalid, ["stock_code", "date"]].head().to_dict("records")
+        raise ValueError(f"Unresolved price adjustment: {bad}")
 
     # 3. Log-space suffix product.
     #
@@ -468,7 +481,7 @@ class AdjPriceETL:
         self.db_path = db_path
 
     def run(self, skip_validate: bool = False) -> None:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=300)
         try:
             _create_table(conn)
             df = _load_prices(self.db_path)
@@ -480,7 +493,7 @@ class AdjPriceETL:
             conn.close()
 
     def validate_only(self) -> bool:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=300)
         try:
             return validate(conn)
         finally:

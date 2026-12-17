@@ -1,5 +1,7 @@
 # Bias Investigation TODO
 
+> Historical examples and performance claims on this page predate the session-calendar and filing-vintage corrections. For current research assumptions see [backtest evaluation](EVAL.md).
+
 Remaining bias risks that have not been fully resolved. Ordered by estimated impact.
 
 ---

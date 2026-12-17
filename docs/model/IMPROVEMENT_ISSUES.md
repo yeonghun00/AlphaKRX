@@ -1,5 +1,7 @@
 # Model Improvement Issues
 
+> Historical examples and performance claims on this page predate the session-calendar and filing-vintage corrections. For current research assumptions see [backtest evaluation](../bias/EVAL.md).
+
 **Backtest Reference:** 2010–2026, LGBM, target=`target_residual_rank_42d`, universe=market_cap≥200B KRW  
 **Date Identified:** 2026-04-03
 

@@ -1,5 +1,7 @@
 # AlphaKRX 모델 완전 해설서
 
+> Historical examples and performance claims on this page predate the session-calendar and filing-vintage corrections. For current research assumptions see [backtest evaluation](../bias/EVAL.md).
+
 > **대상:** 퀀트 투자를 처음 접하는 분  
 > **목표:** 우리 백테스트 결과를 스스로 읽고, 모델의 문제를 스스로 발견할 수 있는 수준까지
 

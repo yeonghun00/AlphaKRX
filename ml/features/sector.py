@@ -41,7 +41,7 @@ class SectorFeatures(FeatureGroup):
             return pd.DataFrame()
 
         tmp = df[["date", "sector", "stock_code", "market_cap", "ret_1d"]].copy()
-        tmp["market_cap"] = pd.to_numeric(tmp["market_cap"], errors="coerce")
+        tmp["market_cap"] = pd.to_numeric(df["prior_market_cap"], errors="coerce")
         tmp["ret_1d"] = pd.to_numeric(tmp["ret_1d"], errors="coerce")
         tmp = tmp.dropna(subset=["market_cap", "ret_1d"])
         tmp = tmp[tmp["market_cap"] > 0]

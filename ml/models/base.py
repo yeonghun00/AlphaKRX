@@ -79,6 +79,7 @@ class BaseRanker(ABC):
         out_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "model": self.model,
+            "models": getattr(self, "models", None),
             "model_class": self.__class__.__name__,
             "feature_cols": self.feature_cols,
             "target_col": self.target_col,
@@ -108,5 +109,9 @@ class BaseRanker(ABC):
             time_decay=payload.get("time_decay", 0.0),
         )
         ranker.model = payload["model"]
+        ensemble = payload.get("models")
+        if ensemble:
+            ranker.models = ensemble
+            ranker.n_seeds = len(ensemble)
         ranker.metadata = payload.get("metadata", {})
         return ranker

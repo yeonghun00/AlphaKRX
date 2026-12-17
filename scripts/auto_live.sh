@@ -64,72 +64,20 @@ fi
   echo "y" | "$PYTHON" scripts/run_live.py \
     --run "$RUN_NAME" \
     --portfolio "$PORTFOLIO" \
-    --execute
+    --execute || echo "ERROR: run_live failed"
 
   echo "Done: $(date)"
 } 2>&1 | tee -a "$LOG_FILE"
 
-# ── Summary report ────────────────────────────────────────────────────────────
-echo ""
-echo "════════════════════════════════════════"
-echo "  REPORT  $(date +%Y-%m-%d)  [run: $RUN_NAME]"
-echo "════════════════════════════════════════"
-
-if grep -q "오늘이 실행일" "$LOG_FILE"; then
-  echo "  [REBAL]  Rebalance day — orders attempted"
-elif grep -q "거래일 후 실행일" "$LOG_FILE"; then
-  DAYS=$(grep "거래일 후 실행일" "$LOG_FILE" | grep -oE "[0-9]+ 거래일" | tail -1)
-  echo "  [SKIP]   Not rebalance day ($DAYS remaining)"
-elif grep -q "내일.*실행일" "$LOG_FILE"; then
-  echo "  [SKIP]   Rebalance is tomorrow — picks computed, no orders"
-elif grep -q "이미 실행 완료" "$LOG_FILE"; then
-  echo "  [SKIP]   Already executed today"
-fi
-
-if grep -q "WARNING: update-all" "$LOG_FILE"; then
-  echo "  [WARN]   ETL update failed — picks used stale DB data"
-else
-  echo "  [OK]     ETL update succeeded"
-fi
-
-if grep -q "인증 실패" "$LOG_FILE"; then
-  echo "  [ERROR]  Kiwoom authentication failed — NO orders placed"
-elif grep -q "인증 성공" "$LOG_FILE"; then
-  echo "  [OK]     Kiwoom authenticated"
-fi
-
-SOLD=$(grep -c "주문완료.*SELL" "$LOG_FILE" 2>/dev/null) || SOLD=0
-BOUGHT=$(grep -c "주문완료.*BUY" "$LOG_FILE" 2>/dev/null) || BOUGHT=0
-FAILED=$(grep -c "주문실패" "$LOG_FILE" 2>/dev/null) || FAILED=0
-
-if grep -q "주문완료" "$LOG_FILE"; then
-  echo "  [OK]     Orders placed — sell=$SOLD  buy=$BOUGHT"
-fi
-if [ "$FAILED" -gt 0 ]; then
-  echo "  [ERROR]  $FAILED order(s) failed — check log for details"
-  grep "주문실패" "$LOG_FILE" | tail -5 | sed 's/^/             /'
-fi
-
-if grep -q "✅ 주문 완료" "$LOG_FILE"; then
-  echo "  [OK]     All done cleanly"
-elif grep -q "ERROR:" "$LOG_FILE"; then
-  echo "  [ERROR]  Script encountered errors — see $LOG_FILE"
-fi
-
-echo "  [LOG]    $LOG_FILE"
-echo "════════════════════════════════════════"
-
 # ── macOS notification ────────────────────────────────────────────────────────
+# Today's last run only: the log is appended to.
+LAST=$(awk '/AlphaKRX auto_live/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$LOG_FILE")
+SUMMARY=$(echo "$LAST" | grep -E "Results:|trading day\(s\) until|Execution date is|Already executed" | tail -1 | sed 's/^ *//')
+TITLE="AlphaKRX"
+if echo "$LAST" | grep -qE "ERROR|Authentication failed|All orders failed|update steps failed"; then
+  TITLE="AlphaKRX: check log"
+fi
+echo "$TITLE: ${SUMMARY:-no summary line}  [log: $LOG_FILE]"
 if command -v osascript &>/dev/null; then
-  if grep -q "인증 실패\|주문실패\|WARNING: update-all\|ERROR:" "$LOG_FILE"; then
-    TITLE="AlphaKRX ⚠️ Error"
-    MSG="Network or order error on $(date +%Y-%m-%d). Check live/logs."
-  elif grep -q "주문완료" "$LOG_FILE"; then
-    TITLE="AlphaKRX ✅ Rebalanced"
-    MSG="Orders placed: sell=$SOLD buy=$BOUGHT on $(date +%Y-%m-%d) [run: $RUN_NAME]"
-  else
-    TITLE="AlphaKRX — No action"
-    MSG="Not a rebalance day on $(date +%Y-%m-%d) [run: $RUN_NAME]"
-  fi
-  osascript -e "display notification \"$MSG\" with title \"$TITLE\""
+  osascript -e "display notification \"${SUMMARY:-no summary, see live/logs}\" with title \"$TITLE\""
 fi
