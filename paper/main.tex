@@ -90,7 +90,9 @@ This paper adds to work on short-sale bans around the world. \citet{beber2013} s
 \citet{boehmer2013} reach similar conclusions for the 2008 US ban of financial stocks. \citet{chang2007} use the
 Hong Kong list of shortable stocks and find that allowing short sales lowers prices. Studies of Korea look at single
 events or single outcomes: market quality around the 2008 ban \citep{eom2021,kim2016}, price delay around the 2021
-partial lift \citep{kimkim2024}, and volatility around the 2023 ban and 2025 lift \citep{apep2026}. To my knowledge,
+partial lift \citep{kimkim2024}. An AI-generated, not peer-reviewed study of 69 stocks reports that volatile stocks
+rose at the 2023 ban and fell at the 2025 lift \citep{apep2026}; with the full cross-section and placebo dates, I find
+the onset pattern near the index cut-off, but no differential fall at the 2025 lift (H3). To my knowledge,
 this is the first paper to test anomaly returns across all of Korea's switches in both directions, with the tests
 fixed in advance.
 
@@ -447,7 +449,31 @@ slope is about $-1.7$ points (the 1.57\% decile spread over 0.9 rank units), so 
 roughly doubles the anomaly. An effect the size of \citet{chu2020}'s 72 basis points on the long-short spread would
 be about 0.8 points here, well below what the test can see. The null is therefore informative about large effects
 and silent about effects of the size seen in the US. The H2(a) confidence interval, $[-0.020, +0.015]$, contains
-both zero and a US-sized effect.
+both zero and a US-sized effect. Table~\ref{tab:power} gives the same calculation for every test.
+
+\begin{table}[t]
+\centering
+\caption{Minimum detectable effects}\label{tab:power}
+\small
+\begin{tabular}{lrrr}
+\toprule
+Test & Estimate & SE & MDE \\
+\midrule
+H1 pooled, CAR$[0,+20]$ & 0.0263 & 0.0270 & 0.067 \\
+H2(a) Banned$\times$MISP, members & $-0.0022$ & 0.0089 & 0.022 \\
+H2(b) Banned$\times$MISP, financials & $-0.0068$ & 0.0173 & 0.043 \\
+H3 Non-member$\times$MISP, 2025 lift & 0.0118 & 0.0467 & 0.116 \\
+H4(a) Banned on delay, members & 0.0066 & 0.0127 & 0.032 \\
+H4(b) Banned on delay, financials & $-0.0366$ & 0.0186 & 0.046 \\
+H5 Banned$\times$MISP, individual imbalance & $-0.0173$ & 0.0093 & 0.023 \\
+\bottomrule
+\end{tabular}
+\begin{minipage}{\linewidth}\footnotesize\vspace{4pt}
+MDE: smallest true effect detected with 80\% power by a one-sided 5\% test, $(1.645+0.842)\times\text{SE}$. Units
+as in Tables~\ref{tab:primary} and~\ref{tab:secondary}. For H2(a), an effect the size of \citet{chu2020}'s is
+about 0.008 and the baseline MISP slope about $-0.017$.
+\end{minipage}
+\end{table}
 
 \paragraph{Why so little?} Several explanations fit the data, and the tests here cannot tell them apart. Shorting in
 Korea was small even when allowed (1.4--1.9\% of volume in fully shortable years), and it was concentrated in large
@@ -494,7 +520,7 @@ is built to fix, but heterogeneous effects across the 2021--2023 months are not 
 \bibitem[Ang et al.(2006)]{ang2006} Ang, A., Hodrick, R.~J., Xing, Y., Zhang, X., 2006. The cross-section of
 volatility and expected returns. \emph{Journal of Finance} 61, 259--299.
 \bibitem[APEP(2026)]{apep2026} Autonomous Policy Evaluation Project, 2026. The price of silence: Short-selling
-bans, overpricing, [rest of title]. AI-generated preprint, not peer reviewed.
+bans, overpricing, and the retail protection paradox. AI-generated preprint, 1 April 2026, not peer reviewed.
 \url{https://ape.socialcatalystlab.org/papers/apep_1245/v1/paper.pdf}.
 \bibitem[Bali et al.(2011)]{bali2011} Bali, T.~G., Cakici, N., Whitelaw, R.~F., 2011. Maxing out: Stocks as
 lotteries and the cross-section of expected returns. \emph{Journal of Financial Economics} 99, 427--446.
@@ -511,7 +537,7 @@ arbitrage on asset pricing anomalies. \emph{Journal of Finance} 75, 2631--2672.
 \bibitem[de Chaisemartin and D'Haultf{\oe}uille(2020)]{dechaisemartin2020} de Chaisemartin, C.,
 D'Haultf{\oe}uille, X., 2020. Two-way fixed effects estimators with heterogeneous treatment effects.
 \emph{American Economic Review} 110, 2964--2996.
-\bibitem[Eom et al.(2021)]{eom2021} Eom, [initials], Hahn, [initials], Sohn, [initials], 2021. Short sales
+\bibitem[Eom et al.(2021)]{eom2021} Eom, Y., Hahn, J., Sohn, W., 2021. Short sales
 restrictions and market quality: Evidence from Korea. \emph{Journal of Behavioral and Experimental Finance} 30,
 100504.
 \bibitem[Heath et al.(2023)]{heath2023} Heath, D., Ringgenberg, M.~C., Samadi, M., Werner, I.~M., 2023. Reusing
